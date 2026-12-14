@@ -37,6 +37,8 @@ The hooks need `jq`. Without it, every call that reaches the script asks.
 
 The owner talks only to the orchestrator, so lead status shows up in the orchestrator's sidebar row: one pill per lead, plus a log, while the lead workspaces sit in a collapsed group under it.
 
+A third script, `hooks/scripts/lead-questions.sh`, makes sure nothing in a lead waits on a screen the owner is not looking at. In a ticket worktree it blocks `AskUserQuestion` and forwards the questions to the orchestrator, and on `PermissionRequest` it sends the tool and command to the orchestrator and waits up to 10 minutes for `ticket approve <KEY> <id> yes|no`. A "yes" goes through the outward-action hook, so the owner confirms it in the orchestrator's own Claude Code prompt. No answer means no.
+
 A second script, `hooks/scripts/lead-sidebar.sh`, runs on PostToolUse, SubagentStart, SubagentStop, Notification, StopFailure, Stop and SessionStart. It does nothing unless the session's directory is a ticket worktree created by `ticket start`. In a lead it writes a heartbeat file (`.claude/tickets/<KEY>.heartbeat`) that `ticket watch` reads, and logs each subagent start and finish, and any failure, in the lead's cmux sidebar.
 
 ## Before you use the agents
