@@ -1,0 +1,10 @@
+{
+  "name": "cmux-agent-workflow",
+  "version": "0.1.0",
+  "description": "Ticket agents, a ticket command for worktrees and cmux workspaces, and hooks that make Claude Code ask before anything leaves the machine.",
+  "author": { "name": "Santiago Fernandez" },
+  "homepage": "https://github.com/foodwebdx/cmux-agent-workflow",
+  "repository": "https://github.com/foodwebdx/cmux-agent-workflow",
+  "license": "MIT",
+  "keywords": ["cmux", "orchestrator", "worktrees", "subagents", "hooks"]
+}
