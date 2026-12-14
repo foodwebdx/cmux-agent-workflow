@@ -14,11 +14,11 @@ claude plugin install cmux-agent-workflow@cmux-agent-workflow
 | Path | What it is |
 |---|---|
 | `agents/` | gap-finder, test-author, implementer, page-integrator, verifier and guardian (a lead launches them, at most two at a time), ticket-writer (the orchestrator uses it) and council-member and council-chair (only the council skill uses them) |
-| `bin/ticket` | `ticket start`, `launch`, `status`, `close`. The plugin puts it on the Bash PATH |
+| `bin/ticket` | `ticket start`, `launch`, `status`, `sidebar`, `watch`, `close`. The plugin puts it on the Bash PATH |
 | `skills/ticket/` | Tells the orchestrator when and how to run `ticket` |
 | `skills/council/`, `skills/humanizer/` | A council of subagents for hard questions, and the humanizer |
 | `hooks/` | The PreToolUse hooks described below |
-| `templates/` | Lead brief, decision registry, agent rules, shared lead rules, ticket templates |
+| `templates/` | Lead brief, decision registry, agent rules, shared lead rules, ticket templates, and an optional, untested launchd plist for `ticket watch` |
 
 ## The hooks
 
@@ -34,6 +34,8 @@ MCP tools whose names match these patterns also ask: chat sends (`send_message`,
 The hook never approves anything by itself: it either asks you or stays silent and lets your normal permission rules decide. Auto mode still shows prompts that a hook forces. I have not checked what happens with `--dangerously-skip-permissions`, so do not run leads that way.
 
 The hooks need `jq`. Without it, every call that reaches the script asks.
+
+A second script, `hooks/scripts/lead-sidebar.sh`, runs on PostToolUse, SubagentStart, SubagentStop, Notification, StopFailure, Stop and SessionStart. It does nothing unless the session's directory is a ticket worktree created by `ticket start`. In a lead it writes a heartbeat file (`.claude/tickets/<KEY>.heartbeat`) that `ticket watch` reads, and logs each subagent start and finish, and any failure, in the lead's cmux sidebar.
 
 ## Before you use the agents
 
