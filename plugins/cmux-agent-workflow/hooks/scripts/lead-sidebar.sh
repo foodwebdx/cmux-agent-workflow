@@ -23,6 +23,26 @@ case $event in
   *) echo "$now $event" >"$state/$key.heartbeat" ;;
 esac
 
+# Loop check: the same tool call (name and input) 5 or more times among the last 8 calls marks the lead as looping.
+# Polling tools repeat by design and are left out.
+if [ "$event" = PostToolUse ]; then
+  tool=$(printf '%s' "$input" | jq -r '.tool_name // ""')
+  case $tool in
+    TaskOutput | BashOutput | Monitor | ListAgents | TaskList | TaskGet | Sleep) ;;
+    *)
+      sig=$(printf '%s' "$input" | jq -c '[.tool_name, .tool_input]' | shasum | cut -c1-16)
+      calls="$state/$key.calls"
+      { tail -n 7 "$calls" 2>/dev/null; echo "$sig"; } >"$calls.tmp" && mv "$calls.tmp" "$calls"
+      same=$(grep -cx "$sig" "$calls")
+      if [ "$same" -ge 5 ]; then
+        what=$(printf '%s' "$input" | jq -r '.tool_input | (.command // .file_path // .pattern // tostring) | .[0:120]')
+        echo "$now $tool $same/8: $what" >"$state/$key.loop"
+      elif [ "$same" -le 2 ]; then
+        rm -f "$state/$key.loop"
+      fi ;;
+  esac
+fi
+
 ticket="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}/bin/ticket"
 agent=$(printf '%s' "$input" | jq -r '.agent_type // ""')
 cd "$cwd" 2>/dev/null || exit 0
