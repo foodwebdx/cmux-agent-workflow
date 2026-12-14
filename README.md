@@ -61,6 +61,7 @@ More in [docs/why-cmux.md](docs/why-cmux.md).
 | [docs/communication.md](docs/communication.md) | How sessions talk to each other, with example messages |
 | [docs/a-day-of-work.md](docs/a-day-of-work.md) | A day with three tickets in parallel |
 | [docs/rules-of-thumb.md](docs/rules-of-thumb.md) | The working rules as practices |
+| [docs/known-issues.md](docs/known-issues.md) | The two cmux bugs that shape recovery, why they happen, and what is still manual |
 | [docs/sources.md](docs/sources.md) | Where each piece comes from and what I changed |
 | [plugins/cmux-agent-workflow/](plugins/cmux-agent-workflow/) | The Claude Code plugin: agents, the `ticket` command and skill, the council and humanizer skills, the hooks, the templates |
 | [examples/skills/](examples/skills/) | Two personal skills (my chat voice, video analysis) as patterns for your own. The plugin does not install them |
