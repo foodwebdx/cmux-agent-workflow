@@ -62,58 +62,65 @@ More in [docs/why-cmux.md](docs/why-cmux.md).
 | [docs/a-day-of-work.md](docs/a-day-of-work.md) | A day with three tickets in parallel |
 | [docs/rules-of-thumb.md](docs/rules-of-thumb.md) | The working rules as practices |
 | [docs/sources.md](docs/sources.md) | Where each piece comes from and what I changed |
-| [templates/](templates/) | Lead brief, shared lead rules, decision registry, ticket templates |
-| [agents/](agents/) | Cleaned agent definitions you can drop into `.claude/agents/` |
-| [skills/](skills/) | Cleaned skill folders you can drop into `~/.claude/skills/` |
+| [plugins/cmux-agent-workflow/](plugins/cmux-agent-workflow/) | The Claude Code plugin: agents, the `ticket` command and skill, the council and humanizer skills, the hooks, the templates |
+| [examples/skills/](examples/skills/) | Two personal skills (my chat voice, video analysis) as patterns for your own. The plugin does not install them |
+
+## Install the plugin
+
+You need macOS, cmux, Claude Code, `git`, `jq` and, for `ticket close` on squash merges, the GitHub CLI `gh`.
+
+```bash
+claude plugin marketplace add foodwebdx/cmux-agent-workflow
+claude plugin install cmux-agent-workflow@cmux-agent-workflow
+```
+
+Or, inside a session: `/plugin install cmux-agent-workflow --marketplace foodwebdx/cmux-agent-workflow`. Before installing, read [plugins/cmux-agent-workflow/README.md](plugins/cmux-agent-workflow/README.md): the plugin adds hooks that run on every Bash call.
+
+What you get:
+
+- The ticket agents (gap-finder, test-author, implementer, page-integrator, verifier, guardian), the ticket-writer and the council agents.
+- A `ticket` command on the Bash PATH, and the `/cmux-agent-workflow:ticket` skill that tells the orchestrator how to use it.
+- Hooks that make Claude Code ask you before a push, a change to a PR, a tag, a release, a chat message, a ticket write or a page publish. Auto mode still shows these prompts.
+- The templates the `ticket` command copies: lead brief, decision registry, agent rules.
 
 ## Try it in 5 minutes
 
-You need macOS, cmux and Claude Code. Work in a throwaway repo first.
+Work in a throwaway repo first. Add `.claude/worktrees/` and `.claude/tickets/` to its `.gitignore`.
 
-1. Copy the ticket agents into your repo, and the shared rules file next to them:
-
-   ```bash
-   mkdir -p <repo>/.claude/agents
-   cp agents/{gap-finder,test-author,implementer,page-integrator,verifier,guardian}.md <repo>/.claude/agents/
-   cp agents/shared-rules.md <repo>/.claude/agent-rules.md
-   ```
-
-2. Open cmux, start Claude Code in your repo's main checkout, and treat that session as the orchestrator. Give it a name you can message later:
+1. Open cmux, start Claude Code in the repo's main checkout, and treat that session as the orchestrator. Give it a name you can message later:
 
    ```bash
    claude -n orchestrator
    ```
 
-3. Fill in [templates/lead-brief.md](templates/lead-brief.md) for a small ticket and save it as `<repo>/docs/briefs/lead-demo.md`. Create a worktree for it:
+2. Prepare a ticket. This creates the worktree and branch from `origin/main`, the decision registry and a brief skeleton:
 
    ```bash
-   git -C <repo> worktree add .claude/worktrees/demo -b demo/first-lead
+   ticket start DEMO first-lead "First lead"
    ```
 
-4. Ask the orchestrator to open the lead in its own workspace, or run it yourself:
+3. Fill in `docs/briefs/lead-DEMO.md`, including the "Questions" section with the format you want for questions. Then launch the lead in its own workspace. It refuses while the brief still has template lines:
 
    ```bash
-   cmux workspace create --name "demo ticket" --cwd <repo>/.claude/worktrees/demo --focus false \
-     --command "claude -n lead-demo 'Read <repo>/docs/briefs/lead-demo.md in full and start.'"
+   ticket launch DEMO
    ```
 
-5. Watch it without switching to it, and send it a message:
+4. Watch it without switching to it, and send it a message:
 
    ```bash
-   cmux workspace list
-   cmux read-screen --workspace "demo ticket" --lines 40
-   cmux agent message "demo ticket" --from orchestrator "Status in 3 lines, please."
+   ticket status
+   cmux read-screen --workspace "DEMO First lead" --lines 40
+   cmux agent message "DEMO First lead" --from orchestrator "Status in 3 lines, please."
    ```
 
-6. When the lead reports the demo ticket done, have the orchestrator check the branch (git log, test run) before you look at it. Then close it:
+5. When the lead reports the ticket done, have the orchestrator check the branch (git log, test run) before you look at it. Once it is merged, close it. `ticket close` refuses if the worktree has uncommitted changes, and keeps the branch if it is not merged:
 
    ```bash
-   cmux workspace close "demo ticket"
-   git -C <repo> worktree remove .claude/worktrees/demo
+   ticket close DEMO
    ```
 
-Run `cmux --help` and `cmux workspace --help` on your version before you script any of this. I checked the cmux commands above against the help output of cmux 0.65.2.
+Run `cmux --help` on your version before you script anything else. I checked the cmux commands here against cmux 0.65.2.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The humanizer copy in `skills/humanizer/` keeps its own MIT license. The council skill and agents adapt the idea of [karpathy/llm-council](https://github.com/karpathy/llm-council). Everything else is listed in [docs/sources.md](docs/sources.md).
+MIT, see [LICENSE](LICENSE). The humanizer copy in `plugins/cmux-agent-workflow/skills/humanizer/` keeps its own MIT license. The council skill and agents adapt the idea of [karpathy/llm-council](https://github.com/karpathy/llm-council). Everything else is listed in [docs/sources.md](docs/sources.md).
