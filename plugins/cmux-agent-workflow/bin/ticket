@@ -15,12 +15,12 @@ Usage:
   ticket sidebar log [--level <l>] [--lead-only] <text>
                                           Each call also updates the lead's pill and log in the orchestrator's sidebar
   ticket watch [--once] [--interval <s>] [--stale <min>] [--restart-after <min>] [--max-restarts <n>]
-                                          Detect leads that are waiting on a permission, idle, failed, gone or silent,
+                                          Detect leads that are waiting on a permission, idle, failed, gone, looping or silent,
                                           and notify. For a silent lead (busy, no activity for --stale min, 15) it asks
                                           the orchestrator to nudge it; still silent --restart-after min later (10), it is
                                           stopped and resumed in the same session, at most --max-restarts per hour (2).
                                           It never approves a prompt or types into a terminal
-  ticket restore [<KEY>...]              After cmux or the Mac restarts: resume each lead's session from its saved
+  ticket restore [<KEY>...]              After cmux or the Mac restarts (also starts ticket watch if it is not running): resume each lead's session from its saved
                                           session id if it is not running, and reopen its workspace if it is missing or
                                           shows a plain shell. Leads that are running are left alone
   ticket pending                         Permission requests from leads waiting for the owner's answer
@@ -164,6 +164,21 @@ leads_group() {
   echo "$group"
 }
 
+# Starts `ticket watch` in its own workspace (inside the leads group) unless one already runs for this repo.
+# TICKET_NO_WATCH=1 turns this off.
+ensure_watch() {
+  [ "${TICKET_NO_WATCH:-0}" = 1 ] && return 0
+  local pid group created
+  pid=$(cat "$STATE_DIR/_watch.pid" 2>/dev/null || true)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
+  group=$(leads_group)
+  created=$("$CMUX" workspace create --name "ticket watch" --description "watchdog: reports leads that need you; restarts silent ones" \
+    --cwd "$ROOT" --focus false ${group:+--group "$group" --group-placement end} \
+    --command "$(printf %q "$SCRIPT_DIR/ticket") watch" 2>/dev/null | grep -oE 'workspace:[0-9]+' | head -n 1 || true)
+  [ -n "$created" ] && echo "  started ticket watch in $created"
+  return 0
+}
+
 # Opens the ticket's workspace with the given command and the sidebar description.
 open_workspace() { # key, command
   local summary created ref
@@ -305,6 +320,7 @@ cmd_launch() {
   dash_pill "$1" "starting"
   dash_log "$1" info "lead-$1 launched ($mode): $TITLE"
   echo "Launched lead-$1 ($mode) in workspace ${ref:-?}. Message it with SendMessage to lead-$1."
+  ensure_watch
 }
 
 cmd_sidebar() {
@@ -354,7 +370,8 @@ cmd_sidebar() {
   esac
 }
 
-# State of a lead, one word plus detail: ok | permission | idle | failed | gone | silent | ratelimit.
+# State of a lead, one word plus detail: ok | permission | idle | failed | gone | silent | ratelimit | loop.
+# A loop is only reported, never restarted: restarting would repeat it.
 lead_condition() { # key, stale minutes
   local session status state waiting pid hb_ts hb_event age
   session=$(lead_session "$1")
@@ -371,6 +388,14 @@ lead_condition() { # key, stale minutes
   case $waiting in *ermission*) echo "permission waiting on a permission prompt"; return ;; esac
   [ "$state" = failed ] && { echo "failed the session failed"; return; }
   [ "$hb_event" = ratelimit ] && { echo "ratelimit stopped by a rate limit; it resumes after the reset"; return; }
+  if [ -f "$STATE_DIR/$1.loop" ]; then
+    local lts ldetail
+    read -r lts ldetail <"$STATE_DIR/$1.loop" || true
+    if [ $(( $(date +%s) - ${lts:-0} )) -lt 600 ]; then
+      echo "loop repeating the same call: $ldetail"
+      return
+    fi
+  fi
   if [ -z "$pid" ] && [ "$state" != done ]; then echo "gone lead-$1 has no running process"; return; fi
   case $status in
     busy) if [ "$hb_ts" -gt 0 ] && [ "$age" -ge "$2" ]; then echo "silent busy but no activity for $age min"; else echo "ok"; fi ;;
@@ -489,6 +514,8 @@ cmd_watch() {
     die "--interval, --stale, --restart-after and --max-restarts take whole numbers"
   if [ $once -eq 1 ]; then watch_once "$stale"; return; fi
   echo "Watching leads every ${interval}s (silent after ${stale} min, restart ${RESTART_AFTER} min after a nudge, at most ${MAX_RESTARTS}/hour). Ctrl-C to stop."
+  mkdir -p "$STATE_DIR"
+  echo $$ >"$STATE_DIR/_watch.pid"
   while true; do watch_once "$stale"; sleep "$interval"; done
 }
 
@@ -569,6 +596,7 @@ cmd_restore() {
   local key
   if [ $# -gt 0 ]; then
     for key in "$@"; do restore_one "$key"; done
+    ensure_watch
     return
   fi
   [ -d "$STATE_DIR" ] || { echo "no open tickets"; return; }
@@ -577,6 +605,7 @@ cmd_restore() {
     [ -e "$f" ] || continue
     restore_one "$(basename "$f" .env)"
   done
+  ensure_watch
   # cmux reopens groups expanded; the leads group lives collapsed.
   local group
   group=$(leads_group)
@@ -685,6 +714,7 @@ cmd_close() {
   rm -f "$STATE_DIR/$1.env" "$STATE_DIR/$1.heartbeat" "$STATE_DIR/$1.alert" "$STATE_DIR/$1.gone" \
     "$STATE_DIR/$1.nudge" "$STATE_DIR/$1.restarts"
   rm -rf "$STATE_DIR/$1.requests"
+  rm -f "$STATE_DIR/$1.loop" "$STATE_DIR/$1.calls"
   echo "The registry and the brief stay in docs/. Commit them yourself if you keep them in git."
 }
 
