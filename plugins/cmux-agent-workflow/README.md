@@ -28,6 +28,11 @@ Every Bash call goes through `hooks/scripts/ask-before-outward.sh`. It returns `
 - creates, merges, edits, closes or reopens a PR with `gh pr`, or marks it ready;
 - creates or deletes a tag with `git tag` (listing tags does not ask);
 - creates, edits, deletes or uploads to a release with `gh release`.
+- comments on or reviews a PR (`gh pr comment`, `gh pr review`);
+- creates, comments on, edits, closes, reopens, deletes, locks or transfers an issue with `gh issue`;
+- creates, edits or deletes a gist with `gh gist`;
+- writes through `gh api` (a POST, PATCH, PUT or DELETE method, or any `-f`/`-F`/`--input` fields, which make it a POST). A GraphQL read sent with `-f query=...` also asks: that is a false positive, but it only costs a click;
+- answers "yes" to a lead's permission request (`ticket approve <KEY> <id> yes`).
 
 MCP tools whose names match these patterns also ask: chat sends (`send_message`, `schedule_message` and `post_message`, but never a tool whose name says `draft`), ticket and wiki writes (Jira and Confluence create, edit, transition and comment, and generic `create_issue`, `update_issue` and `add_comment`), and page publishing (`publish_version`, `publish_files`, `edit_version`). The patterns are in `hooks/hooks.json`. Adjust them to the connectors you use.
 
