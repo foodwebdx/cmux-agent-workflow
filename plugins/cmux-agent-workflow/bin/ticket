@@ -12,10 +12,14 @@ Usage:
   ticket status                           One line per open ticket: branch, commits ahead, dirty, lead state, workspace
   ticket sidebar status <text>            Sidebar of the ticket you are in (found from the current directory):
   ticket sidebar progress <0..1> [label]    status pill, progress bar, or log line. Add --ticket <KEY> to name it.
-  ticket sidebar log [--level <l>] <text>
-  ticket watch [--once] [--interval <s>] [--stale <min>]
+  ticket sidebar log [--level <l>] [--lead-only] <text>
+                                          Each call also updates the lead's pill and log in the orchestrator's sidebar
+  ticket watch [--once] [--interval <s>] [--stale <min>] [--restart-after <min>] [--max-restarts <n>]
                                           Detect leads that are waiting on a permission, idle, failed, gone or silent,
-                                          and notify. It never restarts, approves or types anything
+                                          and notify. For a silent lead (busy, no activity for --stale min, 15) it asks
+                                          the orchestrator to nudge it; still silent --restart-after min later (10), it is
+                                          stopped and resumed in the same session, at most --max-restarts per hour (2).
+                                          It never approves a prompt or types into a terminal
   ticket restore [<KEY>...]              After cmux or the Mac restarts: resume each lead's session from its saved
                                           session id if it is not running, and reopen its workspace if it is missing or
                                           shows a plain shell. Leads that are running are left alone
@@ -23,8 +27,8 @@ Usage:
                                           merged
 
 Run it from anywhere inside the repo (main checkout or a worktree).
-Environment: TICKET_BASE (origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), TICKET_ORCHESTRATOR (cmux
-workspace the watchdog messages; unset = no message), CMUX_BIN (cmux), CLAUDE_BIN (claude).
+Environment: TICKET_BASE (origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), TICKET_ORCHESTRATOR (the
+orchestrator's cmux workspace; default: the one `ticket launch` was last run from), CMUX_BIN (cmux), CLAUDE_BIN.
 EOF
 }
 
@@ -111,12 +115,59 @@ bind_resume() { # key, ref, session id, command words...
     --kind claude ${sid:+--checkpoint "$sid"} --source ticket -- "$@" >/dev/null 2>&1 || true
 }
 
+# The orchestrator's cmux workspace: TICKET_ORCHESTRATOR, or the workspace `ticket launch` was last run from.
+orch_ws() {
+  if [ -n "${TICKET_ORCHESTRATOR:-}" ]; then echo "$TICKET_ORCHESTRATOR"; return; fi
+  [ -f "$STATE_DIR/_orchestrator" ] && cat "$STATE_DIR/_orchestrator"
+  return 0
+}
+
+# Dashboard in the orchestrator's sidebar row: one pill per lead, plus its log.
+dash_pill() { # key, text, [color]
+  local orch
+  orch=$(orch_ws)
+  [ -n "$orch" ] || return 0
+  "$CMUX" set-status "lead-$1" "$1 · $2" --workspace "$orch" ${3:+--color "$3"} >/dev/null 2>&1 || true
+}
+dash_log() { # key, level, text
+  local orch
+  orch=$(orch_ws)
+  [ -n "$orch" ] || return 0
+  "$CMUX" log --workspace "$orch" --level "$2" --source "lead-$1" -- "$3" >/dev/null 2>&1 || true
+}
+# The pill text for a lead's normal state: its phase and progress.
+dash_phase() { # key
+  local f="$STATE_DIR/$1.env" phase pct
+  phase=$(sed -n 's/^PHASE=//p' "$f")
+  pct=$(sed -n 's/^PROGRESS=//p' "$f")
+  dash_pill "$1" "${phase:-starting}${pct:+ · $pct%}"
+}
+
+# The cmux group that holds the lead workspaces, anchored on the orchestrator's workspace. Created collapsed.
+leads_group() {
+  local orch ref group title
+  orch=$(orch_ws)
+  [ -n "$orch" ] || return 0
+  ref=$("$CMUX" workspace list --json 2>/dev/null | jq -r --arg o "$orch" '.workspaces[]? | select(.id == $o or .ref == $o or .custom_title == $o) | .ref' | head -n 1)
+  [ -n "$ref" ] || return 0
+  group=$("$CMUX" workspace-group list --json 2>/dev/null | jq -r --arg r "$ref" '.groups[]? | select(.anchor_workspace_ref == $r) | .ref' | head -n 1)
+  if [ -z "$group" ]; then
+    title=$("$CMUX" workspace list --json 2>/dev/null | jq -r --arg r "$ref" '.workspaces[]? | select(.ref == $r) | .custom_title // "Orchestrator"')
+    group=$("$CMUX" workspace-group create --name "$title" --from "$ref" 2>/dev/null | grep -oE 'workspace_group:[0-9]+' | head -n 1)
+    [ -n "$group" ] && "$CMUX" workspace-group collapse "$group" >/dev/null 2>&1
+  fi
+  echo "$group"
+}
+
 # Opens the ticket's workspace with the given command and the sidebar description.
 open_workspace() { # key, command
   local summary created ref
   summary=$(sed -n 's/^Summary:[[:space:]]*//p' "$BRIEF" 2>/dev/null | head -n 1)
   [ -n "$summary" ] || summary=$TITLE
-  created=$("$CMUX" workspace create --name "$1 $TITLE" --description "$summary" --cwd "$WT" --focus false --command "$2")
+  local group
+  group=$(leads_group)
+  created=$("$CMUX" workspace create --name "$1 $TITLE" --description "$summary" --cwd "$WT" --focus false \
+    ${group:+--group "$group" --group-placement end} --command "$2")
   ref=$(printf '%s\n' "$created" | grep -oE 'workspace:[0-9]+' | head -n 1 || true)
   [ -n "$ref" ] || ref=$(workspace_ref "$WT")
   echo "$ref"
@@ -221,6 +272,9 @@ cmd_launch() {
     open="claude --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")"
   fi
   set_state "$1" MODE "$mode"
+  if [ -z "${TICKET_ORCHESTRATOR:-}" ] && [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
+    echo "$CMUX_WORKSPACE_ID" >"$STATE_DIR/_orchestrator" # the orchestrator runs `ticket launch` from its own terminal
+  fi
   ref=$(open_workspace "$1" "$open")
   if [ "$mode" = bg ]; then
     record_session "$1"
@@ -229,13 +283,21 @@ cmd_launch() {
   sidebar "$ref" set-status phase "starting" --icon "play.fill"
   sidebar "$ref" set-progress 0 --label "brief"
   sidebar "$ref" log --source "lead-$1" -- "lead-$1 launched ($mode)"
+  dash_pill "$1" "starting"
+  dash_log "$1" info "lead-$1 launched ($mode): $TITLE"
   echo "Launched lead-$1 ($mode) in workspace ${ref:-?}. Message it with SendMessage to lead-$1."
 }
 
 cmd_sidebar() {
-  local key="" what="${1:-}"
-  [ $# -gt 0 ] && shift
-  if [ "${1:-}" = "--ticket" ]; then key=${2:-}; shift 2 || true; fi
+  local key="" what=""
+  # --ticket <KEY> may come before or after the subcommand.
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --ticket) key=${2:-}; shift 2 || shift ;;
+      *) if [ -z "$what" ]; then what=$1; shift; else break; fi ;;
+    esac
+    [ -n "$what" ] && [ "${1:-}" != "--ticket" ] && break
+  done
   [ -n "$key" ] || key=$(key_from_cwd)
   [ -n "$key" ] || die "not inside a ticket worktree; pass --ticket <KEY>"
   load_state "$key"
@@ -243,17 +305,32 @@ cmd_sidebar() {
   ref=$(workspace_ref "$WT")
   [ -n "$ref" ] || { echo "ticket: no cmux workspace for $key; nothing shown" >&2; return 0; }
   case $what in
-    status) [ $# -ge 1 ] || { usage; exit 1; }; "$CMUX" set-status --workspace "$ref" phase "$*" >/dev/null ;;
+    status)
+      [ $# -ge 1 ] || { usage; exit 1; }
+      "$CMUX" set-status --workspace "$ref" phase "$*" >/dev/null
+      set_state "$key" PHASE "$*"
+      dash_phase "$key" ;;
     progress)
       [ $# -ge 1 ] || { usage; exit 1; }
       local value=$1; shift
       if [ $# -gt 0 ]; then "$CMUX" set-progress --workspace "$ref" "$value" --label "$*" >/dev/null
-      else "$CMUX" set-progress --workspace "$ref" "$value" >/dev/null; fi ;;
+      else "$CMUX" set-progress --workspace "$ref" "$value" >/dev/null; fi
+      set_state "$key" PROGRESS "$(awk -v v="$value" 'BEGIN {printf "%d", v * 100 + 0.5}')"
+      [ $# -gt 0 ] && set_state "$key" PHASE "$*"
+      dash_phase "$key" ;;
     log)
-      local level=info
-      if [ "${1:-}" = "--level" ]; then level=${2:-info}; shift 2; fi
+      local level=info mirror=1
+      while :; do
+        case ${1:-} in
+          --level) level=${2:-info}; shift 2 ;;
+          --lead-only) mirror=0; shift ;;
+          *) break ;;
+        esac
+      done
       [ $# -ge 1 ] || { usage; exit 1; }
-      "$CMUX" log --workspace "$ref" --level "$level" --source "lead-$key" -- "$*" >/dev/null ;;
+      "$CMUX" log --workspace "$ref" --level "$level" --source "lead-$key" -- "$*" >/dev/null
+      [ $mirror -eq 1 ] && dash_log "$key" "$level" "$*"
+      return 0 ;;
     *) usage; exit 1 ;;
   esac
 }
@@ -284,21 +361,62 @@ lead_condition() { # key, stale minutes
 }
 
 alert() { # key, condition word, detail
-  local key=$1 word=$2 detail=$3 ref f="$STATE_DIR/$1.alert"
+  local key=$1 word=$2 detail=$3 ref orch f="$STATE_DIR/$1.alert"
   [ -f "$f" ] && [ "$(cat "$f")" = "$word" ] && return 0
   echo "$word" >"$f"
   load_state "$key"
   ref=$(workspace_ref "$WT")
-  local level=warning banner=true
-  case $word in idle|ratelimit) level=info; banner=false ;; esac
+  orch=$(orch_ws)
+  local level=warning banner=true color="#ff9500"
+  case $word in idle|ratelimit|restarted) level=info; banner=false; color="" ;; esac
   sidebar "$ref" log --level "$level" --source watchdog -- "lead-$key: $detail"
-  if [ -n "$ref" ]; then
-    "$CMUX" notify --workspace "$ref" --title "lead-$key" --body "$detail" --desktop "$banner" >/dev/null 2>&1 || true
-  fi
-  if [ -n "${TICKET_ORCHESTRATOR:-}" ]; then
-    "$CMUX" agent message "$TICKET_ORCHESTRATOR" --from watchdog -- "watchdog: lead-$key $detail" >/dev/null 2>&1 || true
+  dash_pill "$key" "$word" "$color"
+  dash_log "$key" "$level" "watchdog: $detail"
+  if [ -n "$orch" ]; then
+    "$CMUX" notify --workspace "$orch" --title "lead-$key: $word" --body "$detail" --desktop "$banner" >/dev/null 2>&1 || true
+    "$CMUX" agent message "$orch" --from watchdog -- "watchdog: lead-$key $detail" >/dev/null 2>&1 || true
   fi
   printf '%s lead-%s %s: %s\n' "$(date +%H:%M:%S)" "$key" "$word" "$detail"
+}
+
+RESTART_AFTER=10
+MAX_RESTARTS=2
+
+# A silent lead: first a nudge, then (background leads only) stop and resume the same session, with a cap per hour.
+handle_silent() { # key, detail
+  local key=$1 detail=$2 now nf rf recent id n
+  now=$(date +%s)
+  nf="$STATE_DIR/$key.nudge"
+  rf="$STATE_DIR/$key.restarts"
+  load_state "$key"
+  if [ ! -f "$nf" ]; then
+    # A background session does not read cmux agent messages sent to its workspace, so the nudge goes through the
+    # orchestrator, which messages the lead with Claude Code's SendMessage.
+    echo "$now" >"$nf"
+    alert "$key" silent "$detail. Orchestrator: send lead-$key one SendMessage asking for its status. If it stays silent ${RESTART_AFTER} more min, the watchdog stops and resumes it"
+    return 0
+  fi
+  [ $(( (now - $(cat "$nf")) / 60 )) -ge "$RESTART_AFTER" ] || return 0
+  if [ "$MODE" != bg ]; then
+    alert "$key" stuck "still silent after the nudge; interactive leads are not restarted"
+    return 0
+  fi
+  recent=$(awk -v t=$((now - 3600)) '$1 >= t' "$rf" 2>/dev/null | grep -c . || true)
+  if [ "${recent:-0}" -ge "$MAX_RESTARTS" ]; then
+    alert "$key" stuck "still silent; already restarted $recent times in the last hour, not restarting again"
+    return 0
+  fi
+  id=$(lead_session "$key" | jq -r '.id // empty')
+  [ -n "$id" ] && "$CLAUDE" stop "$id" >/dev/null 2>&1 || true
+  for n in $(seq 1 30); do
+    [ "$("$CLAUDE" agents --json 2>/dev/null | jq -r --arg n "lead-$key" '[.[]? | select(.name == $n and .pid != null)] | length')" = 0 ] && break
+    sleep 1
+  done
+  restore_one "$key" >/dev/null
+  echo "$now" >>"$rf"
+  rm -f "$nf"
+  echo "$now restarted" >"$STATE_DIR/$key.heartbeat"
+  alert "$key" restarted "no activity after the nudge; stopped and resumed the same session (restart $((recent + 1)) in the last hour)"
 }
 
 watch_once() { # stale minutes
@@ -317,11 +435,18 @@ watch_once() { # stale minutes
       continue
     fi
     [ "$word" = gone ] || rm -f "$STATE_DIR/$key.gone"
+    if [ "$word" = silent ]; then
+      handle_silent "$key" "$detail"
+      continue
+    fi
+    rm -f "$STATE_DIR/$key.nudge"
     if [ "$word" = ok ]; then
       if [ -f "$STATE_DIR/$key.alert" ]; then
         rm -f "$STATE_DIR/$key.alert"
         load_state "$key"
         sidebar "$(workspace_ref "$WT")" log --level success --source watchdog -- "lead-$key: working again"
+        dash_phase "$key"
+        dash_log "$key" success "watchdog: working again"
       fi
     else
       alert "$key" "$word" "$detail"
@@ -336,12 +461,15 @@ cmd_watch() {
       --once) once=1; shift ;;
       --interval) interval=${2:?}; shift 2 ;;
       --stale) stale=${2:?}; shift 2 ;;
+      --restart-after) RESTART_AFTER=${2:?}; shift 2 ;;
+      --max-restarts) MAX_RESTARTS=${2:?}; shift 2 ;;
       *) usage; exit 1 ;;
     esac
   done
-  [[ $interval =~ ^[0-9]+$ && $stale =~ ^[0-9]+$ ]] || die "--interval and --stale take whole numbers"
+  [[ $interval =~ ^[0-9]+$ && $stale =~ ^[0-9]+$ && $RESTART_AFTER =~ ^[0-9]+$ && $MAX_RESTARTS =~ ^[0-9]+$ ]] ||
+    die "--interval, --stale, --restart-after and --max-restarts take whole numbers"
   if [ $once -eq 1 ]; then watch_once "$stale"; return; fi
-  echo "Watching leads every ${interval}s (silent after ${stale} min). It only reports; Ctrl-C to stop."
+  echo "Watching leads every ${interval}s (silent after ${stale} min, restart ${RESTART_AFTER} min after a nudge, at most ${MAX_RESTARTS}/hour). Ctrl-C to stop."
   while true; do watch_once "$stale"; sleep "$interval"; done
 }
 
@@ -474,7 +602,14 @@ cmd_close() {
     pr) git -C "$ROOT" branch -D "$BRANCH" >/dev/null && echo "  deleted branch $BRANCH (its PR was merged)" ;;
     *) echo "  kept branch $BRANCH (not merged)" ;;
   esac
-  rm -f "$STATE_DIR/$1.env" "$STATE_DIR/$1.heartbeat" "$STATE_DIR/$1.alert" "$STATE_DIR/$1.gone"
+  local orch
+  orch=$(orch_ws)
+  if [ -n "$orch" ]; then
+    "$CMUX" clear-status "lead-$1" --workspace "$orch" >/dev/null 2>&1 || true
+    dash_log "$1" success "ticket $1 closed"
+  fi
+  rm -f "$STATE_DIR/$1.env" "$STATE_DIR/$1.heartbeat" "$STATE_DIR/$1.alert" "$STATE_DIR/$1.gone" \
+    "$STATE_DIR/$1.nudge" "$STATE_DIR/$1.restarts"
   echo "The registry and the brief stay in docs/. Commit them yourself if you keep them in git."
 }
 

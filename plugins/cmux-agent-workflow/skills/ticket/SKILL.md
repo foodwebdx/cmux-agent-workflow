@@ -13,10 +13,10 @@ brief and asks the owner before closing anything.
 | Step | Command | What it does |
 |---|---|---|
 | Prepare | `ticket start <KEY> <slug> "<title>"` | Worktree `.claude/worktrees/<KEY>` on `feat/<KEY>-<slug>` from `origin/main`; registry `docs/decisions/<KEY>.md`; brief skeleton `docs/briefs/lead-<KEY>.md`; `docs/briefs/_shared-lead-rules.md` and `.claude/agent-rules.md` if missing |
-| Launch | `ticket launch <KEY>` | Starts `lead-<KEY>` as a `claude --bg` session in the worktree (Claude restarts it if it crashes) and opens a cmux workspace that shows it with `claude attach`. Workspace description = the brief's `Summary:` line. Refuses while the brief still has template lines, or if the lead already runs. `--interactive` runs the lead in the workspace's terminal instead |
-| Sidebar | `ticket sidebar status "<phase>"`, `ticket sidebar progress <0..1> "<label>"`, `ticket sidebar log [--level warning] "<text>"` | Run by the lead from its worktree. Finds the right workspace from the directory |
+| Launch | `ticket launch <KEY>` | Starts `lead-<KEY>` as a `claude --bg` session in the worktree (Claude restarts it if it crashes) and opens a cmux workspace that shows it with `claude attach`. Workspace description = the brief's `Summary:` line. The workspace goes into a collapsed cmux group whose header is the orchestrator's workspace, and the orchestrator's sidebar row gets a pill for the lead. Refuses while the brief still has template lines, or if the lead already runs. `--interactive` runs the lead in the workspace's terminal instead |
+| Sidebar | `ticket sidebar status "<phase>"`, `ticket sidebar progress <0..1> "<label>"`, `ticket sidebar log [--level warning] "<text>"` | Run by the lead from its worktree. Finds the right workspace from the directory, and also updates the lead's pill (`<KEY> · <phase> · <n>%`) and log in the orchestrator's sidebar row. `--lead-only` keeps a log line out of the orchestrator's row |
 | Status | `ticket status` | One line per open ticket: branch, commits ahead, clean or dirty, lead condition, workspace |
-| Watch | `ticket watch` (or `--once`) | Every 60 s: reports a lead waiting on a permission prompt, idle, failed, rate limited, gone, or busy with no activity for 15 min (`--stale`). One alert per change, in the lead's sidebar and as a cmux notification, plus a message to `TICKET_ORCHESTRATOR` if set. It never restarts, approves or types anything |
+| Watch | `ticket watch` (or `--once`) | Every 60 s: reports a lead waiting on a permission prompt, idle, failed, rate limited, gone, or busy with no activity for 15 min (`--stale`). One alert per change: the lead's pill in the orchestrator's row turns to the condition, a log line and a cmux notification land on the orchestrator's workspace, and the orchestrator gets a cmux message. For a silent lead the orchestrator sends it one SendMessage asking for its status; if it stays silent, the watchdog stops and resumes it in the same session (at most 2 times per hour). It never restarts, approves or types anything |
 | Restore | `ticket restore [<KEY>...]` | After cmux or the Mac restarts. For each launched ticket: if the lead is not running, resume it from the session id saved at launch (`claude --bg --resume <id>`, no other flags, so the same session continues); if its workspace is missing or shows a plain shell, reopen it. Running leads and workspaces are left alone |
 | Close | `ticket close <KEY>` | Closes the workspace, stops and removes the background session (its conversation is kept), removes the worktree and deletes the branch once it, or its PR, is merged. Refuses with uncommitted changes. `--force` closes an unmerged ticket but keeps its branch |
 
@@ -26,7 +26,8 @@ Rules:
    format the owner wants in the "Questions" section.
 2. At the start of every orchestrator session, after reading the handoff, run `ticket restore` and report what it
    did. Run `close` only after the owner says the ticket is done. Show the owner the `ticket status` line first.
-3. When `ticket watch` reports something, tell the owner. Never answer a lead's permission prompt yourself.
+3. When `ticket watch` reports something, tell the owner. When it reports a silent lead, send that lead one
+   SendMessage asking for its status. Never answer a lead's permission prompt yourself.
 4. If a command refuses, report its message as it is. Do not work around it by hand.
 5. Environment overrides: `TICKET_BASE` (`origin/main`), `TICKET_MODEL` (`opus`), `TICKET_EFFORT` (`high`),
    `TICKET_ORCHESTRATOR` (the workspace the watchdog messages).

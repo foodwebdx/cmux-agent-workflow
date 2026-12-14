@@ -28,7 +28,7 @@ agent=$(printf '%s' "$input" | jq -r '.agent_type // ""')
 cd "$cwd" 2>/dev/null || exit 0
 case $event in
   SubagentStart)
-    [ -n "$agent" ] && "$ticket" sidebar log "$agent started" >/dev/null 2>&1 ;;
+    [ -n "$agent" ] && "$ticket" sidebar log --lead-only "$agent started" >/dev/null 2>&1 ;;
   SubagentStop)
     [ -n "$agent" ] && "$ticket" sidebar log --level success "$agent finished" >/dev/null 2>&1 ;;
   StopFailure)
