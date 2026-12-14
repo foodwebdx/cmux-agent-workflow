@@ -473,6 +473,27 @@ cmd_watch() {
   while true; do watch_once "$stale"; sleep "$interval"; done
 }
 
+# cmux does not keep sidebar pills across a restart: draw the lead's pill again from the saved state.
+redraw_pill() { # key
+  local word=""
+  [ -f "$STATE_DIR/$1.alert" ] && word=$(cat "$STATE_DIR/$1.alert")
+  case $word in
+    "" | idle | restarted) dash_phase "$1" ;;
+    ratelimit) dash_pill "$1" "$word" ;;
+    *) dash_pill "$1" "$word" "#ff9500" ;;
+  esac
+}
+
+# Puts a lead workspace back in the leads group if it is outside it.
+group_member() { # ref
+  local group
+  group=$(leads_group)
+  [ -n "$group" ] || return 0
+  "$CMUX" workspace-group list --json 2>/dev/null |
+    jq -e --arg g "$group" --arg r "$1" '.groups[]? | select(.ref == $g) | .member_workspace_refs | index($r)' >/dev/null ||
+    "$CMUX" workspace-group add --group "$group" --workspace "$1" >/dev/null 2>&1 || true
+}
+
 restore_one() { # key
   local key=$1 sid active open ref
   load_state "$key"
@@ -502,8 +523,11 @@ restore_one() { # key
   ref=$(workspace_ref "$WT")
   if [ -n "$ref" ]; then
     # A background lead is shown by a `claude attach lead-<KEY>` process; an interactive one runs in the terminal.
-    if { [ "$MODE" = bg ] && pgrep -f "attach lead-$key\$" >/dev/null 2>&1; } || workspace_busy "$ref"; then
+    # cmux re-attaches a restored view by session id (`claude attach <short id>`), ticket by name.
+    if { [ "$MODE" = bg ] && pgrep -f "attach (lead-$key|${sid:0:8})\$" >/dev/null 2>&1; } || workspace_busy "$ref"; then
       echo "$key: workspace $ref is running; left alone"
+      group_member "$ref"
+      redraw_pill "$key"
       return 0
     fi
   fi
@@ -517,6 +541,8 @@ restore_one() { # key
   ref=$(open_workspace "$key" "$open")
   if [ "$MODE" = bg ]; then bind_resume "$key" "$ref" "$sid" claude attach "lead-$key"; fi
   sidebar "$ref" log --level warning --source ticket -- "lead-$key restored"
+  redraw_pill "$key"
+  dash_log "$key" warning "lead-$key restored"
   echo "$key: reopened workspace ${ref:-?}"
 }
 
@@ -532,6 +558,11 @@ cmd_restore() {
     [ -e "$f" ] || continue
     restore_one "$(basename "$f" .env)"
   done
+  # cmux reopens groups expanded; the leads group lives collapsed.
+  local group
+  group=$(leads_group)
+  [ -n "$group" ] && "$CMUX" workspace-group collapse "$group" >/dev/null 2>&1 && echo "leads group collapsed"
+  return 0
 }
 
 cmd_status() {
