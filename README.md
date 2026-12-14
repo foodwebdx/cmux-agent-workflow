@@ -85,6 +85,54 @@ What you get:
 - Hooks in each lead that keep a heartbeat for `ticket watch` and log every subagent in the sidebar.
 - The templates the `ticket` command copies: lead brief, decision registry, shared lead rules, agent rules.
 
+## The `ticket` command
+
+`ticket` runs a ticket's lifecycle. The orchestrator runs it; leads only use `ticket sidebar`. The owner runs none of it.
+
+### One ticket, in order
+
+| Command | When | What it does |
+|---|---|---|
+| `ticket start <KEY> <slug> "<title>"` | Opening a ticket | Creates branch `feat/<KEY>-<slug>` from `origin/main` and its worktree in `.claude/worktrees/<KEY>`, the decision registry `docs/decisions/<KEY>.md` and a brief skeleton `docs/briefs/lead-<KEY>.md`. If the repo already has its own agent rules file (`.claude/*rules*.md`), it does not add the generic one. |
+| (the orchestrator fills in the brief) | Between start and launch | Including the `Summary:` line, which becomes the workspace description in the sidebar. |
+| `ticket launch <KEY>` | Starting the lead | Checks that the brief is filled in and that no lead runs for the ticket yet. Starts `lead-<KEY>` as a background session (`claude --bg`), opens a workspace for it in the collapsed leads group with `claude attach`, saves its session id, adds its pill to the orchestrator's sidebar row, and starts the watchdog if it is not running. |
+| `ticket sidebar status\|progress\|log` | Used by the lead at every phase | Updates the lead's phase, progress bar and log, and its pill and log lines in the orchestrator's row. |
+| `ticket close <KEY>` | When the owner confirms the ticket is done | Closes the workspace, stops and removes the background session (its conversation is kept), removes the worktree, deletes the branch once it is merged, and clears the pill. It refuses with uncommitted changes and never deletes an unmerged branch. |
+
+### Watching
+
+| Command | What it does |
+|---|---|
+| `ticket status` | One line per open ticket: branch, commits ahead, clean or dirty, lead condition, workspace. |
+| `ticket watch` | The watchdog, in its own workspace. Every 60 seconds it checks for a lead that waits on a permission, is idle, failed, hit a rate limit, is gone, loops, or has been busy with no activity for 15 minutes. It alerts once per change, on the orchestrator's row and as a message to the orchestrator. A silent lead first gets a nudge from the orchestrator; if it stays silent, the watchdog stops and resumes it in the same session, at most twice an hour. A loop is only reported. |
+
+### Lead questions and permissions
+
+| Command | What it does |
+|---|---|
+| `ticket pending` | Lists permission requests waiting for the owner: lead, request id, tool, command. |
+| `ticket approve <KEY> <id> yes\|no` | Passes the owner's answer to the lead. The orchestrator runs it only with the owner's answer for that request, one at a time, and a "yes" also makes Claude Code ask the owner to confirm. A request with no answer is denied after 10 minutes. |
+
+### After a restart
+
+| Command | What it does |
+|---|---|
+| `ticket restore` | Run by the orchestrator when it starts, after reading the handoff. For each ticket it resumes the lead in its own session if it is not running, and reopens its workspace if it is missing or shows a plain shell. It also redraws the pills (cmux does not keep them), puts the workspaces back in the group, collapses it, and starts the watchdog if needed. It leaves alone whatever is already running. [docs/known-issues.md](docs/known-issues.md) explains why this is needed. |
+
+### What happens without any command
+
+The plugin's hooks, inside each lead:
+
+- an `AskUserQuestion` from the lead reaches the orchestrator instead of waiting on the lead's screen;
+- a permission request from the lead reaches the orchestrator right away and waits for the owner's answer;
+- each subagent's start and finish goes to the log;
+- a heartbeat for the watchdog is written, and a loop is marked when there is one;
+- any push, PR change, tag, release, GitHub comment, chat message, ticket write or page publish stops at a Claude Code prompt.
+
+### A typical day
+
+`start`, the orchestrator fills in the brief, `launch`. The lead works and updates its sidebar, and the owner follows everything from the orchestrator's row. Questions reach the owner through the orchestrator. When the lead is done, the orchestrator checks its work, ships it with the owner's OK and, once the owner confirms, runs `close`. If cmux restarts, the owner opens the orchestrator and it runs `restore`.
+
 ## Try it in 5 minutes
 
 Work in a throwaway repo first. Add `.claude/worktrees/` and `.claude/tickets/` to its `.gitignore`.
