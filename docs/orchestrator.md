@@ -35,13 +35,25 @@ I name the tickets I want to move. For each one the orchestrator reads the ticke
 ### 2. Prepare
 
 ```bash
+ticket start <ticket> <slug> "<short title>"
+```
+
+The plugin's `ticket` command fetches `origin/main` and creates the worktree `.claude/worktrees/<ticket>` on a new branch `feat/<ticket>-<slug>`. It also copies two templates into `docs/`: the decision registry and a brief skeleton. By hand, the worktree part is:
+
+```bash
 git -C <repo> fetch origin
 git -C <repo> worktree add .claude/worktrees/<ticket> -b feat/<ticket>-<slug> origin/main
 ```
 
-Then it creates the ticket's decision registry from [../templates/decision-registry.md](../templates/decision-registry.md), copies in any decision already taken with who took it and when, and writes the brief from [../templates/lead-brief.md](../templates/lead-brief.md). The brief says what the ticket is, which decisions are closed, what is still open, what the lead may do without asking, the hard rules for this ticket, how questions are reported, and what "done" means. If writing the brief turns up a gap, the orchestrator asks me before the lead starts, so the lead does not begin on a guess.
+Then the orchestrator adds to the registry every decision already taken, with who took it and when, and fills in the brief (template: [../plugins/cmux-agent-workflow/templates/lead-brief.md](../plugins/cmux-agent-workflow/templates/lead-brief.md)). The brief says what the ticket is, which decisions are closed, what is still open, what the lead may do without asking, the hard rules for this ticket, how questions are reported, and what "done" means. If writing the brief turns up a gap, the orchestrator asks me before the lead starts, so the lead does not begin on a guess.
 
 ### 3. Launch
+
+```bash
+ticket launch <ticket>
+```
+
+`ticket launch` refuses while the brief still has lines copied unchanged from the template, and it refuses to start a second lead in a worktree that already has a workspace. What it runs is:
 
 ```bash
 cmux workspace create --name "<ticket> <short title>" --cwd <repo>/.claude/worktrees/<ticket> \
@@ -77,7 +89,7 @@ I get the result with every difference from what the lead reported. Once its own
 
 ### 7. Ship
 
-Each step here needs its own OK from me. An OK for the PR is not an OK for the merge.
+Each step here needs its own OK from me. An OK for the PR is not an OK for the merge. The plugin's PreToolUse hook enforces this: before a push, a PR change, a tag, a release, a chat send, a ticket write or a page publish, Claude Code stops and shows me the command, even in auto mode. The orchestrator still asks in the chat first. The prompt is a second lock, for the times it forgets.
 
 1. Push the branch and open the PR, with no AI attribution in the body.
 2. Wait for CI to pass. GitHub does not re-run CI when only a PR's base branch changes, so after retargeting a PR the orchestrator closes and reopens it.
@@ -91,10 +103,10 @@ Each step here needs its own OK from me. An OK for the PR is not an OK for the m
 For me a merged ticket is not a finished one. The ticket stays open until the person who asked for it confirms it does what they wanted. When they do and I say so, the orchestrator cleans up:
 
 ```bash
-cmux workspace close "<ticket> <short title>"
-git -C <repo> worktree remove .claude/worktrees/<ticket>
-git -C <repo> branch -d feat/<ticket>-<slug>
+ticket close <ticket>
 ```
+
+`ticket close` refuses if the worktree has uncommitted changes. It closes the cmux workspace that runs in the worktree, removes the worktree and deletes the branch once the branch, or its PR, is merged. An unmerged branch is kept; `--force` closes the ticket anyway and still keeps the branch.
 
 The brief and the registry stay in `docs/`. It reminds me which of those files I still have to commit myself.
 
@@ -147,6 +159,6 @@ The orchestrator runs for days. When its context fills up, Claude Code summarize
 
 1. Open a cmux workspace on your repo's main checkout and start Claude Code with a name: `claude -n orchestrator`.
 2. Write down your rules for it, as memory files or in `CLAUDE.md`: what it may do alone, what needs your OK, what it never does. Put the reason next to each rule.
-3. Copy the templates from [../templates/](../templates/) and fill in the "Questions" section of the brief with your own format.
-4. If you want agents kept out of a folder, add a git hook for it. Mine blocks `docs/`.
+3. Install the plugin (see the [README](../README.md)) and fill in the "Questions" section of [the brief template](../plugins/cmux-agent-workflow/templates/lead-brief.md) with your own format.
+4. If you want agents kept out of a folder, add a hook for it. Mine blocks agents from staging `docs/`.
 5. Start with one ticket and one lead. Add a second lead once the first one runs without you watching it.

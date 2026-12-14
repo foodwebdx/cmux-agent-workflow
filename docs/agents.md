@@ -1,8 +1,8 @@
 # Agents
 
-Leads launch these as subagents with Claude Code's Agent tool. The definitions are markdown files with frontmatter in `<repo>/.claude/agents/`. Cleaned copies are in [../agents/](../agents/). In my project their names start with a short project prefix, like `xx-verifier`.
+Leads launch these as subagents with Claude Code's Agent tool. The definitions are markdown files with frontmatter. Installing the plugin adds them, or you can copy them into `<repo>/.claude/agents/`. Cleaned copies are in [../plugins/cmux-agent-workflow/agents/](../plugins/cmux-agent-workflow/agents/). In my project their names start with a short project prefix, like `xx-verifier`.
 
-Each one restates the shared rules in its body, and [../agents/shared-rules.md](../agents/shared-rules.md) is the reference copy. I repeat the rules in every file because a subagent only sees its own definition and the brief it gets, so a rule that lives only in the lead's brief never reaches it.
+Each one restates the shared rules in its body, and [../plugins/cmux-agent-workflow/templates/agent-rules.md](../plugins/cmux-agent-workflow/templates/agent-rules.md) is the reference copy. I repeat the rules in every file because a subagent only sees its own definition and the brief it gets, so a rule that lives only in the lead's brief never reaches it.
 
 ## Ticket agents
 
