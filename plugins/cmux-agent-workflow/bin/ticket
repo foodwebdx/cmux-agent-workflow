@@ -23,6 +23,9 @@ Usage:
   ticket restore [<KEY>...]              After cmux or the Mac restarts: resume each lead's session from its saved
                                           session id if it is not running, and reopen its workspace if it is missing or
                                           shows a plain shell. Leads that are running are left alone
+  ticket pending                         Permission requests from leads waiting for the owner's answer
+  ticket approve <KEY> <id> yes|no        Answer one request, only with the owner's explicit answer for that id.
+                                          Claude Code asks the owner to confirm every "yes" (plugin hook)
   ticket close   <KEY> [--force]          Close the workspace, stop the lead, remove the worktree, delete the branch if
                                           merged
 
@@ -265,8 +268,14 @@ cmd_launch() {
   local open
   if [ "$mode" = bg ]; then
     command -v "$CLAUDE" >/dev/null 2>&1 || die "claude not found"
-    (cd "$WT" && "$CLAUDE" --bg -n "lead-$1" --model "$MODEL" --effort "$EFFORT" \
-      --disallowedTools EnterWorktree -- "$prompt") >/dev/null
+    local out
+    if ! out=$(cd "$WT" && "$CLAUDE" --bg -n "lead-$1" --model "$MODEL" --effort "$EFFORT" \
+      --disallowedTools EnterWorktree -- "$prompt" 2>&1); then
+      case $out in
+        *"not trusted"*) die "Claude Code does not trust $WT yet. Ask the owner to open Claude there once and accept the trust prompt, then launch again." ;;
+        *) die "claude --bg failed: $out" ;;
+      esac
+    fi
     open="claude attach $(printf %q "lead-$1")"
   else
     open="claude --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")"
@@ -565,6 +574,30 @@ cmd_restore() {
   return 0
 }
 
+cmd_pending() {
+  [ -d "$STATE_DIR" ] || { echo "no pending requests"; return; }
+  local f any=0 key
+  for f in "$STATE_DIR"/*.requests/*.json; do
+    [ -e "$f" ] || continue
+    any=1
+    key=$(basename "$(dirname "$f")" .requests)
+    jq -r --arg k "$key" '"\($k)  \(.id)  \(.tool)  \(.input.command // .input.file_path // (.input | tostring | .[0:120]))"' "$f"
+  done
+  [ $any -eq 1 ] || echo "no pending requests"
+}
+
+cmd_approve() {
+  [ $# -eq 3 ] || { usage; exit 1; }
+  local key=$1 id=$2 answer=$3
+  valid_name "$key" || die "invalid ticket key: $key"
+  [[ $id =~ ^[0-9]+$ ]] || die "invalid request id: $id"
+  case $answer in yes|no) ;; *) die "answer must be yes or no" ;; esac
+  local req="$STATE_DIR/$key.requests/$id.json"
+  [ -f "$req" ] || die "no pending request $id for $key (it may have timed out; see: ticket pending)"
+  echo "$answer" >"$STATE_DIR/$key.requests/$id.decision"
+  echo "$key: request $id answered $answer"
+}
+
 cmd_status() {
   [ -d "$STATE_DIR" ] || { echo "no open tickets"; return; }
   local f any=0
@@ -641,6 +674,7 @@ cmd_close() {
   fi
   rm -f "$STATE_DIR/$1.env" "$STATE_DIR/$1.heartbeat" "$STATE_DIR/$1.alert" "$STATE_DIR/$1.gone" \
     "$STATE_DIR/$1.nudge" "$STATE_DIR/$1.restarts"
+  rm -rf "$STATE_DIR/$1.requests"
   echo "The registry and the brief stay in docs/. Commit them yourself if you keep them in git."
 }
 
@@ -653,6 +687,8 @@ case $sub in
   sidebar) cmd_sidebar "$@" ;;
   watch) cmd_watch "$@" ;;
   restore) cmd_restore "$@" ;;
+  pending) cmd_pending "$@" ;;
+  approve) cmd_approve "$@" ;;
   close) cmd_close "$@" ;;
   -h|--help|help|"") usage ;;
   *) usage; exit 1 ;;

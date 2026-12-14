@@ -1,5 +1,5 @@
 {
-  "description": "Ask the owner before outward actions; keep a heartbeat and sidebar activity for ticket leads.",
+  "description": "Ask the owner before outward actions; heartbeat, sidebar and orchestrator routing of questions and permissions for ticket leads.",
   "hooks": {
     "PreToolUse": [
       {
@@ -39,6 +39,16 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/ask-before-outward.sh\"",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/lead-questions.sh\"",
+            "timeout": 15
           }
         ]
       }
@@ -116,6 +126,17 @@
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/lead-sidebar.sh\"",
             "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/scripts/lead-questions.sh\"",
+            "timeout": 600
           }
         ]
       }
