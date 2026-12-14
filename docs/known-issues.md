@@ -12,7 +12,11 @@ Two bugs in cmux shape how recovery works in this setup. Both are cmux's; Claude
 
 **What the plugin does.** Leads run as background sessions (`claude --bg`), which belong to Claude Code and not to a cmux terminal, so quitting cmux does not stop them. `ticket restore` resumes any lead that did stop, from the session id saved at launch, and reopens its workspace.
 
-**Still manual.** Starting the orchestrator after a quit, until a cmux release ships the fix.
+**Still manual.** Starting the orchestrator after a quit, until a cmux release ships the fix. Start it by name, not with `claude --continue`: `--continue` resumes the most recent conversation in the current folder, and the orchestrator's folder (the repo's main checkout) also holds other sessions, so it can land in a different one. I give the orchestrator a short name once with `/rename orchestrator` and bring it back with:
+
+```bash
+claude --resume orchestrator
+```
 
 ## 2. Background sessions are tied to the terminal that started Claude Code's background service
 
@@ -45,4 +49,4 @@ Two bugs in cmux shape how recovery works in this setup. Both are cmux's; Claude
 | cmux quits and reopens: leads | Automatic once the orchestrator runs | `ticket restore` resumes, reopens, redraws the pills and collapses the group |
 | cmux quits and reopens: the orchestrator | Manual | Bug 1 |
 | The watchdog is not running | Automatic | `ticket launch` and `ticket restore` start `ticket watch` in its own workspace when it is not running |
-| The Mac restarts | Not tested | Unknown whether Claude Code's background service starts again on login |
+| The Mac restarts | Like a cmux quit, once the orchestrator runs | Tested on 2026-12-14: cmux reopened every workspace, interactive Claude tabs (the orchestrator included) came back as plain shells, and Claude Code's background service did not start again on login, so no background session was running. The sessions are kept, and `ticket restore` resumes them with `claude --bg --resume <id>`, the same path as a stopped lead |
