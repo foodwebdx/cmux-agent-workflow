@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
-# ticket: prepare, launch, list and close one ticket's git worktree and cmux workspace.
+# ticket: prepare, launch, watch and close one ticket's git worktree, lead session and cmux workspace.
 # Source: author's own. See docs/orchestrator.md and docs/sources.md in the cmux-agent-workflow repo.
 set -euo pipefail
 
 usage() {
   cat <<'EOF'
 Usage:
-  ticket start  <KEY> <slug> "<title>"   Worktree + branch from the base, decision registry and brief skeleton
-  ticket launch <KEY>                    Open the lead in its own cmux workspace (refuses while the brief is unfilled)
-  ticket status                          One line per open ticket: branch, commits ahead, dirty, workspace
-  ticket close  <KEY> [--force]          Close the workspace, remove the worktree, delete the branch if merged
+  ticket start   <KEY> <slug> "<title>"   Worktree + branch from the base, registry, brief skeleton, rules files
+  ticket launch  <KEY> [--interactive]    Start lead-<KEY> and open it in its own cmux workspace (refuses while the
+                                          brief is unfilled). Default: a `claude --bg` session shown with `claude attach`
+  ticket status                           One line per open ticket: branch, commits ahead, dirty, lead state, workspace
+  ticket sidebar status <text>            Sidebar of the ticket you are in (found from the current directory):
+  ticket sidebar progress <0..1> [label]    status pill, progress bar, or log line. Add --ticket <KEY> to name it.
+  ticket sidebar log [--level <l>] <text>
+  ticket watch [--once] [--interval <s>] [--stale <min>]
+                                          Detect leads that are waiting on a permission, idle, failed, gone or silent,
+                                          and notify. It never restarts, approves or types anything
+  ticket close   <KEY> [--force]          Close the workspace, stop the lead, remove the worktree, delete the branch if
+                                          merged
 
 Run it from anywhere inside the repo (main checkout or a worktree).
-Environment: TICKET_BASE (default origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), CMUX_BIN (cmux).
+Environment: TICKET_BASE (origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), TICKET_ORCHESTRATOR (cmux
+workspace the watchdog messages; unset = no message), CMUX_BIN (cmux), CLAUDE_BIN (claude).
 EOF
 }
 
@@ -21,6 +30,7 @@ die() { echo "ticket: $*" >&2; exit 1; }
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TEMPLATES="$SCRIPT_DIR/../templates"
 CMUX=${CMUX_BIN:-cmux}
+CLAUDE=${CLAUDE_BIN:-claude}
 BASE=${TICKET_BASE:-origin/main}
 MODEL=${TICKET_MODEL:-opus}
 EFFORT=${TICKET_EFFORT:-high}
@@ -37,8 +47,25 @@ load_state() {
   [ -f "$STATE_DIR/$key.env" ] || die "no ticket $key (run: ticket start $key <slug> \"<title>\")"
   BRANCH=$(sed -n 's/^BRANCH=//p' "$STATE_DIR/$key.env")
   TITLE=$(sed -n 's/^TITLE=//p' "$STATE_DIR/$key.env")
+  MODE=$(sed -n 's/^MODE=//p' "$STATE_DIR/$key.env")
   WT="$ROOT/.claude/worktrees/$key"
   BRIEF="$ROOT/docs/briefs/lead-$key.md"
+}
+
+set_state() { # key, name, value
+  local f="$STATE_DIR/$1.env"
+  grep -v "^$2=" "$f" >"$f.tmp" || true
+  printf '%s=%s\n' "$2" "$3" >>"$f.tmp"
+  mv "$f.tmp" "$f"
+}
+
+# Ticket key of the current directory, if it is inside .claude/worktrees/<KEY>.
+key_from_cwd() {
+  local here
+  here=$(pwd -P)
+  case $here in
+    "$ROOT"/.claude/worktrees/*) here=${here#"$ROOT"/.claude/worktrees/}; echo "${here%%/*}" ;;
+  esac
 }
 
 # Prints the ref of the cmux workspace whose directory is the ticket's worktree, or nothing.
@@ -48,6 +75,13 @@ workspace_ref() {
     jq -r --arg d "$1" '.workspaces[]? | select(.current_directory == $d) | .ref' 2>/dev/null | head -n 1
 }
 
+# Latest session named lead-<KEY>, as one JSON object, or nothing.
+lead_session() {
+  command -v "$CLAUDE" >/dev/null 2>&1 || return 0
+  "$CLAUDE" agents --json --all 2>/dev/null |
+    jq -c --arg n "lead-$1" '[.[]? | select(.name == $n)] | sort_by(.startedAt) | last // empty' 2>/dev/null
+}
+
 fetch_base() {
   local remote=${BASE%%/*}
   if [ "$remote" != "$BASE" ] && git -C "$ROOT" remote get-url "$remote" >/dev/null 2>&1; then
@@ -55,11 +89,16 @@ fetch_base() {
   fi
 }
 
+# Copies a template. When the template wraps its content in a ```markdown fence, only the fenced part is copied.
 copy_template() { # template, destination, key
   [ -e "$2" ] && { echo "  kept existing $2"; return; }
   [ -f "$1" ] || die "template not found: $1"
   mkdir -p "$(dirname "$2")"
-  sed "s/<ticket>/$3/g" "$1" >"$2"
+  if grep -q '^```markdown$' "$1"; then
+    awk '/^```markdown$/ && !in_block {in_block=1; next} in_block {print}' "$1" | sed '$d' | sed "s/<ticket>/$3/g" >"$2"
+  else
+    sed "s/<ticket>/$3/g" "$1" >"$2"
+  fi
   echo "  created $2"
 }
 
@@ -79,8 +118,9 @@ cmd_start() {
   git -C "$ROOT" worktree add --quiet "$wt" -b "$branch" "$BASE"
   echo "  worktree $wt on $branch (from $BASE)"
 
-  copy_template "$TEMPLATES/decision-registry.md" "$ROOT/docs/$key-decisions.md" "$key"
+  copy_template "$TEMPLATES/decision-registry.md" "$ROOT/docs/decisions/$key.md" "$key"
   copy_template "$TEMPLATES/lead-brief.md" "$ROOT/docs/briefs/lead-$key.md" "$key"
+  copy_template "$TEMPLATES/shared-lead-rules.md" "$ROOT/docs/briefs/_shared-lead-rules.md" "$key"
   copy_template "$TEMPLATES/agent-rules.md" "$ROOT/.claude/agent-rules.md" "$key"
 
   mkdir -p "$STATE_DIR"
@@ -89,11 +129,20 @@ cmd_start() {
   for p in .claude/worktrees .claude/tickets; do
     git -C "$ROOT" check-ignore -q "$p/x" || echo "  warning: $p/ is not in .gitignore"
   done
-  echo "Next: fill docs/briefs/lead-$key.md, then run: ticket launch $key"
+  echo "Next: fill docs/briefs/lead-$key.md (with its Summary line), then run: ticket launch $key"
+}
+
+sidebar() { # ref, cmux subcommand, its args
+  local ref=$1 sub=$2
+  shift 2
+  [ -n "$ref" ] || return 0
+  "$CMUX" "$sub" --workspace "$ref" "$@" >/dev/null 2>&1 || true
 }
 
 cmd_launch() {
-  [ $# -eq 1 ] || { usage; exit 1; }
+  [ $# -ge 1 ] && [ $# -le 2 ] || { usage; exit 1; }
+  local mode=bg
+  if [ $# -eq 2 ]; then [ "$2" = "--interactive" ] && mode=interactive || { usage; exit 1; }; fi
   load_state "$1"
   [ -d "$WT" ] || die "worktree $WT is missing"
   [ -f "$BRIEF" ] || die "brief $BRIEF is missing"
@@ -102,14 +151,148 @@ cmd_launch() {
   unfilled=$(grep -Fx -f <(grep '<' "$TEMPLATES/lead-brief.md" | sed "s/<ticket>/$1/g" | grep '<') "$BRIEF" | grep -c . || true)
   [ "$unfilled" -eq 0 ] || die "brief still has $unfilled unfilled template lines: $BRIEF"
   command -v "$CMUX" >/dev/null 2>&1 || die "cmux not found"
-  local ref
+  local ref session summary
   ref=$(workspace_ref "$WT")
   [ -z "$ref" ] || die "a workspace already runs in this worktree ($ref); not starting a second lead"
+  session=$(lead_session "$1")
+  if [ -n "$session" ] && [ "$(jq -r '.pid // empty' <<<"$session")" != "" ]; then
+    die "lead-$1 is already running (claude agents); not starting a second lead"
+  fi
+  summary=$(sed -n 's/^Summary:[[:space:]]*//p' "$BRIEF" | head -n 1)
+  [ -n "$summary" ] || summary=$TITLE
 
-  local run
-  run="claude --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "Read $BRIEF in full, then start.")"
-  "$CMUX" workspace create --name "$1 $TITLE" --cwd "$WT" --focus false --command "$run"
-  echo "Launched lead-$1. Message it with SendMessage to lead-$1, or: $CMUX agent message \"$1 $TITLE\" \"<text>\""
+  local prompt="Read $BRIEF in full, then start."
+  local open
+  if [ "$mode" = bg ]; then
+    command -v "$CLAUDE" >/dev/null 2>&1 || die "claude not found"
+    (cd "$WT" && "$CLAUDE" --bg -n "lead-$1" --model "$MODEL" --effort "$EFFORT" \
+      --disallowedTools EnterWorktree -- "$prompt") >/dev/null
+    open="claude attach $(printf %q "lead-$1")"
+  else
+    open="claude --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")"
+  fi
+  local created
+  created=$("$CMUX" workspace create --name "$1 $TITLE" --description "$summary" --cwd "$WT" --focus false --command "$open")
+  set_state "$1" MODE "$mode"
+  # cmux prints "OK workspace:<n>"; the directory shows in `workspace list` only a moment later.
+  ref=$(printf '%s\n' "$created" | grep -oE 'workspace:[0-9]+' | head -n 1 || true)
+  [ -n "$ref" ] || ref=$(workspace_ref "$WT")
+  sidebar "$ref" set-status phase "starting" --icon "play.fill"
+  sidebar "$ref" set-progress 0 --label "brief"
+  sidebar "$ref" log --source "lead-$1" -- "lead-$1 launched ($mode)"
+  echo "Launched lead-$1 ($mode) in workspace ${ref:-?}. Message it with SendMessage to lead-$1."
+}
+
+cmd_sidebar() {
+  local key="" what="${1:-}"
+  [ $# -gt 0 ] && shift
+  if [ "${1:-}" = "--ticket" ]; then key=${2:-}; shift 2 || true; fi
+  [ -n "$key" ] || key=$(key_from_cwd)
+  [ -n "$key" ] || die "not inside a ticket worktree; pass --ticket <KEY>"
+  load_state "$key"
+  local ref
+  ref=$(workspace_ref "$WT")
+  [ -n "$ref" ] || { echo "ticket: no cmux workspace for $key; nothing shown" >&2; return 0; }
+  case $what in
+    status) [ $# -ge 1 ] || { usage; exit 1; }; "$CMUX" set-status --workspace "$ref" phase "$*" >/dev/null ;;
+    progress)
+      [ $# -ge 1 ] || { usage; exit 1; }
+      local value=$1; shift
+      if [ $# -gt 0 ]; then "$CMUX" set-progress --workspace "$ref" "$value" --label "$*" >/dev/null
+      else "$CMUX" set-progress --workspace "$ref" "$value" >/dev/null; fi ;;
+    log)
+      local level=info
+      if [ "${1:-}" = "--level" ]; then level=${2:-info}; shift 2; fi
+      [ $# -ge 1 ] || { usage; exit 1; }
+      "$CMUX" log --workspace "$ref" --level "$level" --source "lead-$key" -- "$*" >/dev/null ;;
+    *) usage; exit 1 ;;
+  esac
+}
+
+# State of a lead, one word plus detail: ok | permission | idle | failed | gone | silent | ratelimit.
+lead_condition() { # key, stale minutes
+  local session status state waiting pid hb_ts hb_event age
+  session=$(lead_session "$1")
+  if [ -z "$session" ]; then echo "gone no lead-$1 session found"; return; fi
+  status=$(jq -r '.status // empty' <<<"$session")
+  state=$(jq -r '.state // empty' <<<"$session")
+  waiting=$(jq -r '.waitingFor // empty' <<<"$session")
+  pid=$(jq -r '.pid // empty' <<<"$session")
+  hb_ts=0; hb_event=""
+  if [ -f "$STATE_DIR/$1.heartbeat" ]; then
+    read -r hb_ts hb_event _ <"$STATE_DIR/$1.heartbeat" || true
+  fi
+  age=$(( ($(date +%s) - ${hb_ts:-0}) / 60 ))
+  case $waiting in *ermission*) echo "permission waiting on a permission prompt"; return ;; esac
+  [ "$state" = failed ] && { echo "failed the session failed"; return; }
+  [ "$hb_event" = ratelimit ] && { echo "ratelimit stopped by a rate limit; it resumes after the reset"; return; }
+  if [ -z "$pid" ] && [ "$state" != done ]; then echo "gone lead-$1 has no running process"; return; fi
+  case $status in
+    busy) if [ "$hb_ts" -gt 0 ] && [ "$age" -ge "$2" ]; then echo "silent busy but no activity for $age min"; else echo "ok"; fi ;;
+    waiting) echo "permission waiting for an answer" ;;
+    *) echo "idle idle; waiting for input or done" ;;
+  esac
+}
+
+alert() { # key, condition word, detail
+  local key=$1 word=$2 detail=$3 ref f="$STATE_DIR/$1.alert"
+  [ -f "$f" ] && [ "$(cat "$f")" = "$word" ] && return 0
+  echo "$word" >"$f"
+  load_state "$key"
+  ref=$(workspace_ref "$WT")
+  local level=warning banner=true
+  case $word in idle|ratelimit) level=info; banner=false ;; esac
+  sidebar "$ref" log --level "$level" --source watchdog -- "lead-$key: $detail"
+  if [ -n "$ref" ]; then
+    "$CMUX" notify --workspace "$ref" --title "lead-$key" --body "$detail" --desktop "$banner" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${TICKET_ORCHESTRATOR:-}" ]; then
+    "$CMUX" agent message "$TICKET_ORCHESTRATOR" --from watchdog -- "watchdog: lead-$key $detail" >/dev/null 2>&1 || true
+  fi
+  printf '%s lead-%s %s: %s\n' "$(date +%H:%M:%S)" "$key" "$word" "$detail"
+}
+
+watch_once() { # stale minutes
+  [ -d "$STATE_DIR" ] || return 0
+  local f key cond word detail
+  for f in "$STATE_DIR"/*.env; do
+    [ -e "$f" ] || continue
+    key=$(basename "$f" .env)
+    grep -q '^MODE=' "$f" || continue # not launched yet
+    cond=$(lead_condition "$key" "$1")
+    word=${cond%% *}
+    detail=${cond#* }
+    if [ "$word" = gone ] && [ ! -f "$STATE_DIR/$key.gone" ]; then
+      touch "$STATE_DIR/$key.gone" # a restart takes ~15 s; report only if still gone on the next check
+      continue
+    fi
+    [ "$word" = gone ] || rm -f "$STATE_DIR/$key.gone"
+    if [ "$word" = ok ]; then
+      if [ -f "$STATE_DIR/$key.alert" ]; then
+        rm -f "$STATE_DIR/$key.alert"
+        load_state "$key"
+        sidebar "$(workspace_ref "$WT")" log --level success --source watchdog -- "lead-$key: working again"
+      fi
+    else
+      alert "$key" "$word" "$detail"
+    fi
+  done
+}
+
+cmd_watch() {
+  local once=0 interval=60 stale=15
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --once) once=1; shift ;;
+      --interval) interval=${2:?}; shift 2 ;;
+      --stale) stale=${2:?}; shift 2 ;;
+      *) usage; exit 1 ;;
+    esac
+  done
+  [[ $interval =~ ^[0-9]+$ && $stale =~ ^[0-9]+$ ]] || die "--interval and --stale take whole numbers"
+  if [ $once -eq 1 ]; then watch_once "$stale"; return; fi
+  echo "Watching leads every ${interval}s (silent after ${stale} min). It only reports; Ctrl-C to stop."
+  while true; do watch_once "$stale"; sleep "$interval"; done
 }
 
 cmd_status() {
@@ -118,7 +301,7 @@ cmd_status() {
   for f in "$STATE_DIR"/*.env; do
     [ -e "$f" ] || continue
     any=1
-    local key ahead dirty ref
+    local key ahead dirty ref lead
     key=$(basename "$f" .env)
     load_state "$key"
     if [ -d "$WT" ]; then
@@ -128,7 +311,8 @@ cmd_status() {
       ahead="-"; dirty="no worktree"
     fi
     ref=$(workspace_ref "$WT")
-    printf '%-14s %-40s ahead=%-4s %-11s workspace=%s\n' "$key" "$BRANCH" "$ahead" "$dirty" "${ref:--}"
+    if [ -n "$MODE" ]; then lead=$(lead_condition "$key" 15); lead=${lead%% *}; else lead="not launched"; fi
+    printf '%-14s %-40s ahead=%-4s %-11s lead=%-12s workspace=%s\n' "$key" "$BRANCH" "$ahead" "$dirty" "$lead" "${ref:--}"
   done
   [ $any -eq 1 ] || echo "no open tickets"
 }
@@ -160,10 +344,16 @@ cmd_close() {
     die "$BRANCH is not merged into $BASE and has no merged PR. Use --force to close anyway (the branch is kept)."
   fi
 
-  local ref
+  local ref id
   ref=$(workspace_ref "$WT")
   if [ -n "$ref" ]; then
-    "$CMUX" workspace close "$ref" --force >/dev/null && echo "  closed workspace $ref (its lead stops with it)"
+    "$CMUX" workspace close "$ref" --force >/dev/null && echo "  closed workspace $ref"
+  fi
+  if command -v "$CLAUDE" >/dev/null 2>&1; then
+    for id in $("$CLAUDE" agents --json --all 2>/dev/null | jq -r --arg n "lead-$1" '.[]? | select(.name == $n and .kind == "background") | .id'); do
+      "$CLAUDE" stop "$id" >/dev/null 2>&1 || true
+      "$CLAUDE" rm "$id" >/dev/null 2>&1 && echo "  stopped and removed background session $id (its conversation is kept)"
+    done
   fi
   if [ -d "$WT" ]; then
     git -C "$ROOT" worktree remove "$WT" && echo "  removed worktree $WT"
@@ -173,7 +363,7 @@ cmd_close() {
     pr) git -C "$ROOT" branch -D "$BRANCH" >/dev/null && echo "  deleted branch $BRANCH (its PR was merged)" ;;
     *) echo "  kept branch $BRANCH (not merged)" ;;
   esac
-  rm -f "$STATE_DIR/$1.env"
+  rm -f "$STATE_DIR/$1.env" "$STATE_DIR/$1.heartbeat" "$STATE_DIR/$1.alert" "$STATE_DIR/$1.gone"
   echo "The registry and the brief stay in docs/. Commit them yourself if you keep them in git."
 }
 
@@ -183,6 +373,8 @@ case $sub in
   start) cmd_start "$@" ;;
   launch) cmd_launch "$@" ;;
   status) cmd_status "$@" ;;
+  sidebar) cmd_sidebar "$@" ;;
+  watch) cmd_watch "$@" ;;
   close) cmd_close "$@" ;;
   -h|--help|help|"") usage ;;
   *) usage; exit 1 ;;
