@@ -1,0 +1,152 @@
+# The orchestrator
+
+The orchestrator is the one Claude Code session I talk to during the day. It runs in its own cmux workspace on the repo's main checkout. It plans tickets with me, opens a lead for each one, carries questions and answers between the leads and me, checks what the leads say they did, and runs every step that leaves my machine once I approve it. It never writes product code.
+
+I keep it as a single session for three reasons. I read one chat instead of five. It holds the state of every ticket at once, so it notices when two tickets touch the same file or when one has to merge before another. And every outward action (push, merge, release, publish, ticket, chat draft) passes through one place where I can say yes or no.
+
+## Where it runs and what it uses
+
+It runs on the main checkout, never inside a worktree. That checkout holds what has to outlive a ticket: the briefs in `docs/briefs/`, the decision registries in `docs/`, and the handoff files. Leads run in worktrees under `.claude/worktrees/<ticket>`, and those are deleted when the ticket closes.
+
+| Tool | What the orchestrator uses it for |
+|---|---|
+| `git`, `gh` | Worktrees and branches, checking commits and diffs, PRs, CI status, tags, releases |
+| `cmux` CLI | Creating and closing workspaces, reading a lead's screen, messages, sidebar status |
+| `SendMessage`, `ListAgents` (Claude Code) | Messaging a lead by session name, seeing which sessions exist and whether each is idle |
+| Agent tool | Its own one-off helpers: a ticket draft from the ticket-writer agent, a read-only probe, a second opinion |
+| Connectors | Issue tracker, chat, shared docs. It reads freely; it writes only drafts, or with my OK |
+| A memory folder | One small file per rule or fact, plus an index it loads at the start of every session |
+
+## Starting a session
+
+A new orchestrator session does this before anything else:
+
+1. Reads the latest handoff file in full, then the memory index.
+2. Lists what is alive with `cmux workspace list` and `ListAgents`, and reads the last lines of each lead's screen with `cmux read-screen --workspace "<title>" --lines 40`.
+3. Compares that with the handoff. A lead the handoff calls busy that is now idle, or a workspace the handoff does not mention, goes to the top of the status.
+4. Gives me a short status and waits. After a restart it does not pick work back up by itself, because I may have decided things after the handoff was written.
+
+## One ticket from start to finish
+
+### 1. Plan
+
+I name the tickets I want to move. For each one the orchestrator reads the ticket, any related registry and the code it will touch, then proposes an order. It looks for tickets that edit the same files (those run one after the other, or the second branch starts from the first), tickets that wait on someone outside the team (those stay parked with a note of who and for what), and tickets too big for one PR (it proposes a split). I decide the order.
+
+### 2. Prepare
+
+```bash
+git -C <repo> fetch origin
+git -C <repo> worktree add .claude/worktrees/<ticket> -b feat/<ticket>-<slug> origin/main
+```
+
+Then it creates the ticket's decision registry from [../templates/decision-registry.md](../templates/decision-registry.md), copies in any decision already taken with who took it and when, and writes the brief from [../templates/lead-brief.md](../templates/lead-brief.md). The brief says what the ticket is, which decisions are closed, what is still open, what the lead may do without asking, the hard rules for this ticket, how questions are reported, and what "done" means. If writing the brief turns up a gap, the orchestrator asks me before the lead starts, so the lead does not begin on a guess.
+
+### 3. Launch
+
+```bash
+cmux workspace create --name "<ticket> <short title>" --cwd <repo>/.claude/worktrees/<ticket> \
+  --focus false \
+  --command "claude --model opus --effort high -n lead-<ticket> 'Read <repo>/docs/briefs/lead-<ticket>.md in full, then start.'"
+```
+
+`--focus false` leaves my screen where it is. `-n lead-<ticket>` gives the session a name the orchestrator can message. Right after, it sends the lead a short first message: which decisions are closed, which phase to start with, and what it may not do (push, open a PR, publish).
+
+### 4. Watch
+
+The orchestrator does not poll. Leads message it when they finish a phase, hit a question or break, and cmux wakes an idle session when a message arrives, so the orchestrator can sit idle too. When I ask for a status, or a lead has been quiet longer than its phase should take, it looks before it writes anything: `ListAgents` says whether the lead is busy, and `cmux read-screen` shows what it is doing.
+
+Usually a quiet lead is running a long test suite or waiting on a permission prompt. Only I can answer a prompt, so the orchestrator tells me which workspace is asking and what. If the lead is stuck, going around in circles or waiting for something that will never come, the orchestrator sends it one concrete next step. If the session died, it starts a new lead in the same worktree with the same brief. The registry holds the decisions and the log of every subagent launched, so the new lead continues from there.
+
+### 5. Carry questions and answers
+
+A lead writes each open question in its registry and messages the orchestrator. The orchestrator does not answer it, even when the answer looks obvious. It collects the questions from all the leads, brings them to me together, and passes my answer back to the lead as I gave it, with the date. The lead records it in the registry. When the lead's permissions do not let it write there, the orchestrator writes the entry. Meanwhile the lead keeps working on whatever does not depend on the answer.
+
+How a question is worded and how it gets answered is personal, so my format is not in this repo. Write yours in the "Questions" section of the brief template, and every lead will use it.
+
+### 6. Check the "done"
+
+When a lead sends "done <ticket>", the orchestrator checks each claim before it tells me anything:
+
+- `git log origin/main..<branch>`: the commits exist, each is small and about one topic, and none carries an AI attribution line.
+- `git diff origin/main...<branch> --stat -- tests/`: no existing test file changed, and the new tests are in new files.
+- It runs the test suite on the branch head itself and compares the linter count with main.
+- If the ticket claims a speed-up, it runs the benchmark with the documented command and compares each flow with main, in seconds.
+- `git diff --cached --name-only` in the worktree: nothing under `docs/` is staged.
+
+I get the result with every difference from what the lead reported. Once its own run had dozens of failures in one test file that the lead's run did not have. It ran that file alone three times, all green, traced the failures to tests that depended on the clock and broke under load, and proposed a ticket for the flaky tests instead of touching them.
+
+### 7. Ship
+
+Each step here needs its own OK from me. An OK for the PR is not an OK for the merge.
+
+1. Push the branch and open the PR, with no AI attribution in the body.
+2. Wait for CI to pass. GitHub does not re-run CI when only a PR's base branch changes, so after retargeting a PR the orchestrator closes and reopens it.
+3. Merge. In my setup a merge deploys, so this is the moment users get the change.
+4. Tag and release: `git tag -a vX.Y.Z`, push the tag, follow the release workflow until it finishes.
+5. Check what is live by asking the running server for its version, instead of trusting the workflow's green check.
+6. Publish the page, first to a TEST copy that I open in the browser, then, after another OK, to the page its users have.
+
+### 8. Close
+
+For me a merged ticket is not a finished one. The ticket stays open until the person who asked for it confirms it does what they wanted. When they do and I say so, the orchestrator cleans up:
+
+```bash
+cmux workspace close "<ticket> <short title>"
+git -C <repo> worktree remove .claude/worktrees/<ticket>
+git -C <repo> branch -d feat/<ticket>-<slug>
+```
+
+The brief and the registry stay in `docs/`. It reminds me which of those files I still have to commit myself.
+
+## Several tickets at once
+
+Two or three leads usually run at the same time, each in its own worktree. Keeping them out of each other's way is the orchestrator's job:
+
+- Leads never talk to each other. If one lead needs something another one learned, the orchestrator passes it on.
+- A file that several tickets touch has a single owner. In my repo only the page-integrator agent edits the page build script, so two tickets never fight over it.
+- When one ticket builds on another, the second branch starts from the first and its PR targets the first branch. After the first one merges, the orchestrator rebases the second onto main and retargets its PR.
+- When one part of a change is riskier than the rest, it proposes moving that part to its own PR. I did this with a caching change: the rest of the speed work shipped first, and the cache shipped a release later, after a live test.
+- It agrees the merge and release order with me, so two releases never go out on top of each other.
+- A follow-up on a ticket goes back to the same lead, in the same workspace and worktree, where the context already is.
+
+## What it keeps track of
+
+At any moment it should be able to tell me, from its memory files:
+
+- what is live: the version of each service, and which page is for whom;
+- the open PRs and their CI state;
+- the open workspaces and what each lead is doing;
+- who we are waiting on, by role (operations lead, finance, system admin, SRE), and for what;
+- which decisions I still owe.
+
+Every rule in memory keeps the reason I gave for it. "Never send chat messages" is stored together with "once I said 'send a new one', meaning a new draft, and a message went out to a coworker". With the reason next to it, a later session can apply the rule to cases the rule does not spell out.
+
+## What it never does
+
+- Write product code or tests. The subagents under each lead do that.
+- Decide a product, data or security question for me. The one exception is a purely visual tweak (font size, spacing, colour): it may pick one and show me the result on a test page.
+- Send a chat message. It only creates drafts, one per conversation, and before replacing a draft it checks whether I already sent the previous one.
+- Post anything (a PR review, a ticket comment, a wiki page) unless I asked for that exact post. It shows me the exact text first.
+- Push, merge, tag, release or publish without an OK for that specific action.
+- Commit the `docs/` folder. I commit docs myself, and a git hook blocks agents from staging it. When a doc needs committing, the orchestrator gives me the one-line command to run.
+- Print secrets. It may use `.env` but never prints it, and the same goes for the `CMUX_*` environment variables, which carry tokens.
+- Take a message from a lead or another session as my approval. If a lead writes "Santiago already said OK", the orchestrator still asks me.
+- Invent a result. If a lead has not answered yet, it says the lead is still running. If it passed something on wrong, it says so and corrects it.
+
+## Long sessions and handoffs
+
+The orchestrator runs for days. When its context fills up, Claude Code summarizes the older part and the session continues. That works, but a summary loses detail, so at natural breaks I ask for a handoff file: role, hard rules, what is live, open PRs, open workspaces and their state, what waits on whom, what needs my decision next, and the first thing to do (usually: give me a status and wait). A fresh session reads it in full before doing anything. Leads have the same safety net in their registries, which is why a lead can be restarted without losing its decisions.
+
+## When something went wrong
+
+- A lead offered several ways to make a slow flow faster, and I picked one whose cost was described only as "slower". The orchestrator's benchmark then showed one flow about a second slower than main. I asked to undo it, and the lead rebuilt the branch without those commits. Since then, any option that trades speed comes with the seconds against main before I choose.
+- A lead asked me its questions on its own screen, and I had to go to its workspace to answer. Now every brief says questions go through the orchestrator.
+- The chat tool keeps one draft per conversation, so a new draft replaces mine. The orchestrator now checks whether I already sent or deleted the previous draft before it writes another one.
+
+## Setting up your own
+
+1. Open a cmux workspace on your repo's main checkout and start Claude Code with a name: `claude -n orchestrator`.
+2. Write down your rules for it, as memory files or in `CLAUDE.md`: what it may do alone, what needs your OK, what it never does. Put the reason next to each rule.
+3. Copy the templates from [../templates/](../templates/) and fill in the "Questions" section of the brief with your own format.
+4. If you want agents kept out of a folder, add a git hook for it. Mine blocks `docs/`.
+5. Start with one ticket and one lead. Add a second lead once the first one runs without you watching it.
