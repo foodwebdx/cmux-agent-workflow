@@ -1,0 +1,45 @@
+# cmux-agent-workflow plugin
+
+Source: author's own (see [../../docs/sources.md](../../docs/sources.md) and the "Source:" line in each file). The humanizer skill is a copy of [blader/humanizer](https://github.com/blader/humanizer), MIT.
+
+Install:
+
+```bash
+claude plugin marketplace add foodwebdx/cmux-agent-workflow
+claude plugin install cmux-agent-workflow@cmux-agent-workflow
+```
+
+## What it contains
+
+| Path | What it is |
+|---|---|
+| `agents/` | gap-finder, test-author, implementer, page-integrator, verifier and guardian (a lead launches them, at most two at a time), ticket-writer (the orchestrator uses it) and council-member and council-chair (only the council skill uses them) |
+| `bin/ticket` | `ticket start`, `launch`, `status`, `close`. The plugin puts it on the Bash PATH |
+| `skills/ticket/` | Tells the orchestrator when and how to run `ticket` |
+| `skills/council/`, `skills/humanizer/` | A council of subagents for hard questions, and the humanizer |
+| `hooks/` | The PreToolUse hooks described below |
+| `templates/` | Lead brief, decision registry, agent rules, shared lead rules, ticket templates |
+
+## The hooks
+
+Every Bash call goes through `hooks/scripts/ask-before-outward.sh`. It returns `ask`, so Claude Code shows you the command and waits for your answer, when the command:
+
+- runs `git push`;
+- creates, merges, edits, closes or reopens a PR with `gh pr`, or marks it ready;
+- creates or deletes a tag with `git tag` (listing tags does not ask);
+- creates, edits, deletes or uploads to a release with `gh release`.
+
+MCP tools whose names match these patterns also ask: chat sends (`send_message`, `schedule_message` and `post_message`, but never a tool whose name says `draft`), ticket and wiki writes (Jira and Confluence create, edit, transition and comment, and generic `create_issue`, `update_issue` and `add_comment`), and page publishing (`publish_version`, `publish_files`, `edit_version`). The patterns are in `hooks/hooks.json`. Adjust them to the connectors you use.
+
+The hook never approves anything by itself: it either asks you or stays silent and lets your normal permission rules decide. Auto mode still shows prompts that a hook forces. I have not checked what happens with `--dangerously-skip-permissions`, so do not run leads that way.
+
+The hooks need `jq`. Without it, every call that reaches the script asks.
+
+## Before you use the agents
+
+- Replace the placeholders (`<build script>`, the tracker and chat tool names in `ticket-writer.md`) with your own.
+- `Artifact` in `disallowedTools` is the page-publishing tool in my setup. Remove it if you do not have one.
+- The edge cases in `gap-finder.md` come from a time-tracking dashboard. Write your own product's list there.
+- Every ticket agent reads `.claude/agent-rules.md` first. `ticket start` copies it from `templates/agent-rules.md` into the repo if it is missing.
+
+The table in [../../docs/agents.md](../../docs/agents.md) has each agent's tools, model and when it runs.
