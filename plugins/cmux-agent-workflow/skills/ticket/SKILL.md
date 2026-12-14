@@ -17,13 +17,15 @@ brief and asks the owner before closing anything.
 | Sidebar | `ticket sidebar status "<phase>"`, `ticket sidebar progress <0..1> "<label>"`, `ticket sidebar log [--level warning] "<text>"` | Run by the lead from its worktree. Finds the right workspace from the directory |
 | Status | `ticket status` | One line per open ticket: branch, commits ahead, clean or dirty, lead condition, workspace |
 | Watch | `ticket watch` (or `--once`) | Every 60 s: reports a lead waiting on a permission prompt, idle, failed, rate limited, gone, or busy with no activity for 15 min (`--stale`). One alert per change, in the lead's sidebar and as a cmux notification, plus a message to `TICKET_ORCHESTRATOR` if set. It never restarts, approves or types anything |
+| Restore | `ticket restore [<KEY>...]` | After cmux or the Mac restarts. For each launched ticket: if the lead is not running, resume it from the session id saved at launch (`claude --bg --resume <id>`, no other flags, so the same session continues); if its workspace is missing or shows a plain shell, reopen it. Running leads and workspaces are left alone |
 | Close | `ticket close <KEY>` | Closes the workspace, stops and removes the background session (its conversation is kept), removes the worktree and deletes the branch once it, or its PR, is merged. Refuses with uncommitted changes. `--force` closes an unmerged ticket but keeps its branch |
 
 Rules:
 
 1. Between `start` and `launch`, fill every section of the brief, including the `Summary:` line and the question
    format the owner wants in the "Questions" section.
-2. Run `close` only after the owner says the ticket is done. Show the owner the `ticket status` line first.
+2. At the start of every orchestrator session, after reading the handoff, run `ticket restore` and report what it
+   did. Run `close` only after the owner says the ticket is done. Show the owner the `ticket status` line first.
 3. When `ticket watch` reports something, tell the owner. Never answer a lead's permission prompt yourself.
 4. If a command refuses, report its message as it is. Do not work around it by hand.
 5. Environment overrides: `TICKET_BASE` (`origin/main`), `TICKET_MODEL` (`opus`), `TICKET_EFFORT` (`high`),
