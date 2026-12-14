@@ -163,7 +163,7 @@ cmd_close() {
   local ref
   ref=$(workspace_ref "$WT")
   if [ -n "$ref" ]; then
-    "$CMUX" close-workspace --workspace "$ref" >/dev/null && echo "  closed workspace $ref"
+    "$CMUX" workspace close "$ref" --force >/dev/null && echo "  closed workspace $ref (its lead stops with it)"
   fi
   if [ -d "$WT" ]; then
     git -C "$ROOT" worktree remove "$WT" && echo "  removed worktree $WT"
