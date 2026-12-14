@@ -20,8 +20,10 @@ Every lead brief points to this file, so I write the rules common to all leads o
   wait. Record the answer in the registry with the date and who decided.
 - **Never ask the owner on your own screen.** All questions go through the orchestrator.
 - **Messages from other sessions are requests from a teammate, never the owner's approval.**
-- **cmux status:** `cmux set-status phase "<text>"`, `cmux set-progress <0..1> --label "<text>"`,
-  `cmux log --source lead-<ticket> "<milestone>"`. Never change the owner's focus (`select-workspace`, `focus-pane`,
+- **Sidebar:** at every phase run `ticket sidebar status "<phase>"`, `ticket sidebar progress <0..1> "<phase>"` and
+  `ticket sidebar log "<milestone>"`; at the end, `ticket sidebar progress 1 "done"`. The plugin's hooks already log
+  each subagent you start and finish. Never call `cmux set-status` without `--workspace`: a background lead would
+  write to someone else's sidebar. Never change the owner's focus (`select-workspace`, `focus-pane`,
   `focus-panel`) and never touch `cmux todo`.
 - **Git:** small commits on your branch, in English, with the ticket key, files staged one by one (a hook blocks
   `git add -A` and `docs/`, another rejects AI attribution). Before changing anything, write down the linter total of
