@@ -128,8 +128,10 @@ What I measured on cmux 0.65.2 after quitting and reopening it:
 - cmux reopened every workspace. A background lead kept running the whole time, and its workspace came back attached to it.
 - Interactive Claude sessions came back as plain shells, even though cmux had saved an automatic resume command for them. The cmux changelog lists a fix after 0.65.2 ("Claude tabs no longer come back as plain shells").
 - Resume commands set from the CLI are kept for manual restore: cmux does not run them by itself.
+- On a second test, cmux re-attached the background leads' workspaces by itself (`claude attach <session id>`) and resumed the interactive leads, but not the orchestrator, which I had to start again with `claude --continue`.
+- Sidebar pills are not saved across a restart, and workspace groups come back expanded.
 
-So `ticket restore` closes the gap without waiting for cmux. Two details it handles: with any extra flag, `claude --bg --resume <id>` starts a copy under a new id instead of continuing the session, and the `claude` that cmux puts first on PATH is a wrapper that adds a flag, so `ticket` calls the real binary for the resume. A background lead's workspace counts as healthy when a `claude attach lead-<KEY>` process runs; cmux's own status pill only appears once the attached session does something.
+So `ticket restore` closes the gap without waiting for cmux. It also draws every lead's pill again in the orchestrator's row from the saved phase, progress and last alert, puts lead workspaces back in the group, and collapses the group. Two details it handles: with any extra flag, `claude --bg --resume <id>` starts a copy under a new id instead of continuing the session, and the `claude` that cmux puts first on PATH is a wrapper that adds a flag, so `ticket` calls the real binary for the resume. A background lead's workspace counts as healthy when a `claude attach lead-<KEY>` process runs; cmux's own status pill only appears once the attached session does something.
 
 ## Several tickets at once
 
