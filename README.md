@@ -79,7 +79,7 @@ Or, inside a session: `/plugin install cmux-agent-workflow --marketplace foodweb
 What you get:
 
 - The ticket agents (gap-finder, test-author, implementer, page-integrator, verifier, guardian), the ticket-writer and the council agents.
-- A `ticket` command on the Bash PATH, and the `/cmux-agent-workflow:ticket` skill that tells the orchestrator how to use it. `ticket launch` starts each lead as a Claude Code background session, so Claude Code restarts it if it crashes, and shows it in a cmux workspace with a description, phase, progress and log in the sidebar. `ticket watch` reports leads that need you.
+- A `ticket` command on the Bash PATH, and the `/cmux-agent-workflow:ticket` skill that tells the orchestrator how to use it. `ticket launch` starts each lead as a Claude Code background session, so Claude Code restarts it if it crashes, and shows it in a cmux workspace with a description, phase, progress and log in the sidebar. `ticket watch` reports leads that need you, and `ticket restore` brings leads and their workspaces back after cmux or the Mac restarts.
 - Hooks that make Claude Code ask you before a push, a change to a PR, a tag, a release, a chat message, a ticket write or a page publish. Auto mode still shows these prompts.
 - Hooks in each lead that keep a heartbeat for `ticket watch` and log every subagent in the sidebar.
 - The templates the `ticket` command copies: lead brief, decision registry, shared lead rules, agent rules.

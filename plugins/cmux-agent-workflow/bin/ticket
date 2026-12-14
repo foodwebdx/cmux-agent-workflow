@@ -16,6 +16,9 @@ Usage:
   ticket watch [--once] [--interval <s>] [--stale <min>]
                                           Detect leads that are waiting on a permission, idle, failed, gone or silent,
                                           and notify. It never restarts, approves or types anything
+  ticket restore [<KEY>...]              After cmux or the Mac restarts: resume each lead's session from its saved
+                                          session id if it is not running, and reopen its workspace if it is missing or
+                                          shows a plain shell. Leads that are running are left alone
   ticket close   <KEY> [--force]          Close the workspace, stop the lead, remove the worktree, delete the branch if
                                           merged
 
@@ -80,6 +83,55 @@ lead_session() {
   command -v "$CLAUDE" >/dev/null 2>&1 || return 0
   "$CLAUDE" agents --json --all 2>/dev/null |
     jq -c --arg n "lead-$1" '[.[]? | select(.name == $n)] | sort_by(.startedAt) | last // empty' 2>/dev/null
+}
+
+# Saves the lead's Claude session id in the ticket state, so the lead can be resumed later.
+record_session() { # key
+  local sid
+  sid=$(lead_session "$1" | jq -r '.sessionId // empty' 2>/dev/null || true)
+  [ -n "$sid" ] && set_state "$1" SESSION_ID "$sid"
+  return 0
+}
+
+# True when the workspace's terminal runs Claude (the lead, or `claude attach`). cmux shows a "claude-code" program
+# status for it in the sidebar; a terminal restored as a plain shell has none. `cmux top` does not always list the
+# attach client, so it is only a second signal.
+workspace_busy() { # ref
+  "$CMUX" sidebar-state --workspace "$1" 2>/dev/null | grep -q '^[[:space:]]*program_status=claude-code' && return 0
+  "$CMUX" top --workspace "$1" --processes --flat 2>/dev/null | awk -F'\t' '$4 == "process" {found=1} END {exit !found}'
+}
+
+# Stores the restore command on the workspace's terminal (shown in cmux's Resume Commands, one-click restore).
+bind_resume() { # key, ref, session id, command words...
+  local key=$1 ref=$2 sid=$3 surface
+  shift 3
+  surface=$("$CMUX" tree --workspace "$ref" 2>/dev/null | grep -oE 'surface:[0-9]+' | head -n 1)
+  [ -n "$surface" ] || return 0
+  "$CMUX" surface resume set --workspace "$ref" --surface "$surface" --cwd "$WT" --name "lead-$key" \
+    --kind claude ${sid:+--checkpoint "$sid"} --source ticket -- "$@" >/dev/null 2>&1 || true
+}
+
+# Opens the ticket's workspace with the given command and the sidebar description.
+open_workspace() { # key, command
+  local summary created ref
+  summary=$(sed -n 's/^Summary:[[:space:]]*//p' "$BRIEF" 2>/dev/null | head -n 1)
+  [ -n "$summary" ] || summary=$TITLE
+  created=$("$CMUX" workspace create --name "$1 $TITLE" --description "$summary" --cwd "$WT" --focus false --command "$2")
+  ref=$(printf '%s\n' "$created" | grep -oE 'workspace:[0-9]+' | head -n 1 || true)
+  [ -n "$ref" ] || ref=$(workspace_ref "$WT")
+  echo "$ref"
+}
+
+# The claude binary itself. cmux puts a wrapper first on PATH that adds --session-id, and with any extra flag
+# `claude --bg --resume <id>` starts a copy instead of continuing the session.
+real_claude() {
+  if [ -n "${CLAUDE_BIN:-}" ]; then echo "$CLAUDE_BIN"; return; fi
+  local c
+  for c in $(type -ap claude); do
+    case $c in *cmux-cli-shims*) continue ;; esac
+    echo "$c"; return
+  done
+  echo claude
 }
 
 fetch_base() {
@@ -151,16 +203,13 @@ cmd_launch() {
   unfilled=$(grep -Fx -f <(grep '<' "$TEMPLATES/lead-brief.md" | sed "s/<ticket>/$1/g" | grep '<') "$BRIEF" | grep -c . || true)
   [ "$unfilled" -eq 0 ] || die "brief still has $unfilled unfilled template lines: $BRIEF"
   command -v "$CMUX" >/dev/null 2>&1 || die "cmux not found"
-  local ref session summary
+  local ref session
   ref=$(workspace_ref "$WT")
   [ -z "$ref" ] || die "a workspace already runs in this worktree ($ref); not starting a second lead"
   session=$(lead_session "$1")
   if [ -n "$session" ] && [ "$(jq -r '.pid // empty' <<<"$session")" != "" ]; then
     die "lead-$1 is already running (claude agents); not starting a second lead"
   fi
-  summary=$(sed -n 's/^Summary:[[:space:]]*//p' "$BRIEF" | head -n 1)
-  [ -n "$summary" ] || summary=$TITLE
-
   local prompt="Read $BRIEF in full, then start."
   local open
   if [ "$mode" = bg ]; then
@@ -171,12 +220,12 @@ cmd_launch() {
   else
     open="claude --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")"
   fi
-  local created
-  created=$("$CMUX" workspace create --name "$1 $TITLE" --description "$summary" --cwd "$WT" --focus false --command "$open")
   set_state "$1" MODE "$mode"
-  # cmux prints "OK workspace:<n>"; the directory shows in `workspace list` only a moment later.
-  ref=$(printf '%s\n' "$created" | grep -oE 'workspace:[0-9]+' | head -n 1 || true)
-  [ -n "$ref" ] || ref=$(workspace_ref "$WT")
+  ref=$(open_workspace "$1" "$open")
+  if [ "$mode" = bg ]; then
+    record_session "$1"
+    bind_resume "$1" "$ref" "$(sed -n 's/^SESSION_ID=//p' "$STATE_DIR/$1.env")" claude attach "lead-$1"
+  fi
   sidebar "$ref" set-status phase "starting" --icon "play.fill"
   sidebar "$ref" set-progress 0 --label "brief"
   sidebar "$ref" log --source "lead-$1" -- "lead-$1 launched ($mode)"
@@ -259,6 +308,7 @@ watch_once() { # stale minutes
     [ -e "$f" ] || continue
     key=$(basename "$f" .env)
     grep -q '^MODE=' "$f" || continue # not launched yet
+    grep -q '^SESSION_ID=' "$f" || record_session "$key"
     cond=$(lead_condition "$key" "$1")
     word=${cond%% *}
     detail=${cond#* }
@@ -293,6 +343,67 @@ cmd_watch() {
   if [ $once -eq 1 ]; then watch_once "$stale"; return; fi
   echo "Watching leads every ${interval}s (silent after ${stale} min). It only reports; Ctrl-C to stop."
   while true; do watch_once "$stale"; sleep "$interval"; done
+}
+
+restore_one() { # key
+  local key=$1 sid active open ref
+  load_state "$key"
+  [ -n "$MODE" ] || { echo "$key: not launched yet; nothing to restore"; return 0; }
+  [ -d "$WT" ] || { echo "$key: worktree $WT is missing; not restoring"; return 0; }
+  grep -q '^SESSION_ID=' "$STATE_DIR/$key.env" || record_session "$key"
+  sid=$(sed -n 's/^SESSION_ID=//p' "$STATE_DIR/$key.env")
+  active=$("$CLAUDE" agents --json 2>/dev/null | jq -r --arg n "lead-$key" '[.[]? | select(.name == $n and .pid != null)] | length')
+
+  if [ "$MODE" = bg ]; then
+    if [ "${active:-0}" -eq 0 ]; then
+      [ -n "$sid" ] || { echo "$key: lead-$key is not running and no session id was saved; launch it again"; return 0; }
+      # No other flags: with flags, Claude Code starts a copy under a new id instead of continuing the session.
+      (cd "$WT" && "$(real_claude)" --bg --resume "$sid") >/dev/null
+      echo "$key: resumed lead-$key in the background (session $sid)"
+    fi
+    open="claude attach $(printf %q "lead-$key")"
+  else
+    if [ "${active:-0}" -gt 0 ]; then
+      open=""
+    else
+      [ -n "$sid" ] || { echo "$key: lead-$key is not running and no session id was saved; launch it again"; return 0; }
+      open="claude --resume $(printf %q "$sid") --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$key")"
+    fi
+  fi
+
+  ref=$(workspace_ref "$WT")
+  if [ -n "$ref" ]; then
+    # A background lead is shown by a `claude attach lead-<KEY>` process; an interactive one runs in the terminal.
+    if { [ "$MODE" = bg ] && pgrep -f "attach lead-$key\$" >/dev/null 2>&1; } || workspace_busy "$ref"; then
+      echo "$key: workspace $ref is running; left alone"
+      return 0
+    fi
+  fi
+  if [ -z "$open" ]; then
+    echo "$key: lead-$key runs outside its workspace; not opening a second one"
+    return 0
+  fi
+  if [ -n "$ref" ]; then
+    "$CMUX" workspace close "$ref" --force >/dev/null && echo "$key: closed $ref (it showed a plain shell)"
+  fi
+  ref=$(open_workspace "$key" "$open")
+  if [ "$MODE" = bg ]; then bind_resume "$key" "$ref" "$sid" claude attach "lead-$key"; fi
+  sidebar "$ref" log --level warning --source ticket -- "lead-$key restored"
+  echo "$key: reopened workspace ${ref:-?}"
+}
+
+cmd_restore() {
+  local key
+  if [ $# -gt 0 ]; then
+    for key in "$@"; do restore_one "$key"; done
+    return
+  fi
+  [ -d "$STATE_DIR" ] || { echo "no open tickets"; return; }
+  local f
+  for f in "$STATE_DIR"/*.env; do
+    [ -e "$f" ] || continue
+    restore_one "$(basename "$f" .env)"
+  done
 }
 
 cmd_status() {
@@ -375,6 +486,7 @@ case $sub in
   status) cmd_status "$@" ;;
   sidebar) cmd_sidebar "$@" ;;
   watch) cmd_watch "$@" ;;
+  restore) cmd_restore "$@" ;;
   close) cmd_close "$@" ;;
   -h|--help|help|"") usage ;;
   *) usage; exit 1 ;;

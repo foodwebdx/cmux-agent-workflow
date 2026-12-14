@@ -14,7 +14,7 @@ claude plugin install cmux-agent-workflow@cmux-agent-workflow
 | Path | What it is |
 |---|---|
 | `agents/` | gap-finder, test-author, implementer, page-integrator, verifier and guardian (a lead launches them, at most two at a time), ticket-writer (the orchestrator uses it) and council-member and council-chair (only the council skill uses them) |
-| `bin/ticket` | `ticket start`, `launch`, `status`, `sidebar`, `watch`, `close`. The plugin puts it on the Bash PATH |
+| `bin/ticket` | `ticket start`, `launch`, `status`, `sidebar`, `watch`, `restore`, `close`. The plugin puts it on the Bash PATH |
 | `skills/ticket/` | Tells the orchestrator when and how to run `ticket` |
 | `skills/council/`, `skills/humanizer/` | A council of subagents for hard questions, and the humanizer |
 | `hooks/` | The PreToolUse hooks described below |

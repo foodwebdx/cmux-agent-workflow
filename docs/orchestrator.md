@@ -22,9 +22,10 @@ It runs on the main checkout, never inside a worktree. That checkout holds what 
 A new orchestrator session does this before anything else:
 
 1. Reads the latest handoff file in full, then the memory index.
-2. Lists what is alive with `cmux workspace list` and `ListAgents`, and reads the last lines of each lead's screen with `cmux read-screen --workspace "<title>" --lines 40`.
-3. Compares that with the handoff. A lead the handoff calls busy that is now idle, or a workspace the handoff does not mention, goes to the top of the status.
-4. Gives me a short status and waits. After a restart it does not pick work back up by itself, because I may have decided things after the handoff was written.
+2. Runs `ticket restore`. After cmux or the Mac restarts, it resumes every lead that is not running from the session id saved at launch, and reopens every lead workspace that is missing or shows a plain shell. Leads that are running are left alone.
+3. Lists what is alive with `cmux workspace list` and `ListAgents`, and reads the last lines of each lead's screen with `cmux read-screen --workspace "<title>" --lines 40`.
+4. Compares that with the handoff. A lead the handoff calls busy that is now idle, or a workspace the handoff does not mention, goes to the top of the status.
+5. Gives me a short status, including what `ticket restore` did, and waits. After a restart it does not pick work back up by itself, because I may have decided things after the handoff was written.
 
 ## One ticket from start to finish
 
@@ -117,6 +118,18 @@ ticket close <ticket>
 `ticket close` refuses if the worktree has uncommitted changes. It closes the cmux workspace that runs in the worktree, stops and removes the lead's background session (Claude Code keeps its conversation), removes the worktree and deletes the branch once the branch, or its PR, is merged. An unmerged branch is kept; `--force` closes the ticket anyway and still keeps the branch.
 
 The brief and the registry stay in `docs/`. It reminds me which of those files I still have to commit myself.
+
+## After cmux or the Mac restarts
+
+The idea comes from a demo of the Rex terminal by reemus_dev (https://www.youtube.com/watch?v=zZYWQRE-0xs, 12:12 to 13:13): record which pane runs which agent and session id, and when the app comes back, run `claude --resume <id>` in that pane. Here the record is the ticket's state file (`.claude/tickets/<KEY>.env`, with its `SESSION_ID`) plus a cmux resume binding on the lead's terminal (`cmux surface resume set`).
+
+What I measured on cmux 0.65.2 after quitting and reopening it:
+
+- cmux reopened every workspace. A background lead kept running the whole time, and its workspace came back attached to it.
+- Interactive Claude sessions came back as plain shells, even though cmux had saved an automatic resume command for them. The cmux changelog lists a fix after 0.65.2 ("Claude tabs no longer come back as plain shells").
+- Resume commands set from the CLI are kept for manual restore: cmux does not run them by itself.
+
+So `ticket restore` closes the gap without waiting for cmux. Two details it handles: with any extra flag, `claude --bg --resume <id>` starts a copy under a new id instead of continuing the session, and the `claude` that cmux puts first on PATH is a wrapper that adds a flag, so `ticket` calls the real binary for the resume. A background lead's workspace counts as healthy when a `claude attach lead-<KEY>` process runs; cmux's own status pill only appears once the attached session does something.
 
 ## Several tickets at once
 
