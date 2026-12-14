@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse hook: make Claude Code ask the owner before any action that leaves the machine.
-# Bash: git push, gh pr create/merge/ready/edit/close/reopen, git tag (creating), gh release (writing).
+# Bash: git push, gh pr create/merge/ready/edit/close/reopen/comment/review, gh issue and gist writes, gh api writes,
+# git tag (creating), gh release (writing), ticket approve ... yes.
 # MCP tools: hooks.json only routes chat sends, ticket writes and publishing here, so every MCP call asks.
 # Source: author's own. See docs/sources.md.
 
@@ -40,6 +41,19 @@ if has "${GIT}push${E}"; then
 fi
 if has "${GH}pr[[:space:]]+(create|merge|ready|edit|close|reopen)${E}"; then
   ask "This changes a pull request on GitHub. Only the owner approves this."
+fi
+if has "${GH}pr[[:space:]]+(comment|review)${E}"; then
+  ask "This posts a comment or review on a GitHub pull request. Only the owner approves this."
+fi
+if has "${GH}issue[[:space:]]+(create|comment|edit|close|reopen|delete|lock|unlock|transfer)${E}"; then
+  ask "This changes a GitHub issue or posts on it. Only the owner approves this."
+fi
+if has "${GH}gist[[:space:]]+(create|edit|delete|clone)${E}"; then
+  ask "This publishes or changes a GitHub gist. Only the owner approves this."
+fi
+# gh api writes when it sets a write method or sends fields (fields make it a POST).
+if has "${GH}api${E}" && has "${GH}api[^;&|]*(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)|${GH}api[^;&|]*[[:space:]](-f|-F|--field|--raw-field|--input)([[:space:]=]|$)"; then
+  ask "gh api with a write method or fields changes something on GitHub. Only the owner approves this."
 fi
 if has "${GH}release[[:space:]]+(create|edit|delete|upload)${E}"; then
   ask "This changes a GitHub release. Only the owner approves this."
