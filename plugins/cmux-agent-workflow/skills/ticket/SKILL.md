@@ -1,26 +1,30 @@
 ---
 name: ticket
-description: Start, launch, list or close a ticket's git worktree and cmux workspace with the plugin's `ticket` command. Use when the orchestrator opens a new ticket, launches its lead, checks which tickets are open, or cleans up a finished ticket.
+description: Start, launch, watch or close a ticket's git worktree, lead session and cmux workspace with the plugin's `ticket` command, and update a lead's cmux sidebar. Use when the orchestrator opens a new ticket, launches its lead, checks which leads need attention, or cleans up a finished ticket; and when a lead reports its phase.
 ---
 
 # ticket
 
 Source: author's own. See docs/orchestrator.md in the cmux-agent-workflow repo.
 
-The plugin puts a `ticket` command on the Bash PATH. Run it from the repo's main checkout. It does the mechanical
-steps; the orchestrator still writes the brief and asks the owner before closing anything.
+The plugin puts a `ticket` command on the Bash PATH. It does the mechanical steps; the orchestrator still writes the
+brief and asks the owner before closing anything.
 
 | Step | Command | What it does |
 |---|---|---|
-| Prepare | `ticket start <KEY> <slug> "<title>"` | Worktree `.claude/worktrees/<KEY>` on branch `feat/<KEY>-<slug>` from `origin/main`, the registry `docs/<KEY>-decisions.md`, a brief skeleton `docs/briefs/lead-<KEY>.md`, and `.claude/agent-rules.md` if missing |
-| Launch | `ticket launch <KEY>` | Opens the lead in a new cmux workspace without taking focus. Refuses while the brief still has template lines, or if a workspace already runs in that worktree |
-| Status | `ticket status` | One line per open ticket: branch, commits ahead of the base, clean or dirty, workspace ref |
-| Close | `ticket close <KEY>` | Closes the workspace, removes the worktree and deletes the branch once it is merged (or its PR is). Refuses with uncommitted changes. `--force` closes an unmerged ticket but keeps its branch |
+| Prepare | `ticket start <KEY> <slug> "<title>"` | Worktree `.claude/worktrees/<KEY>` on `feat/<KEY>-<slug>` from `origin/main`; registry `docs/decisions/<KEY>.md`; brief skeleton `docs/briefs/lead-<KEY>.md`; `docs/briefs/_shared-lead-rules.md` and `.claude/agent-rules.md` if missing |
+| Launch | `ticket launch <KEY>` | Starts `lead-<KEY>` as a `claude --bg` session in the worktree (Claude restarts it if it crashes) and opens a cmux workspace that shows it with `claude attach`. Workspace description = the brief's `Summary:` line. Refuses while the brief still has template lines, or if the lead already runs. `--interactive` runs the lead in the workspace's terminal instead |
+| Sidebar | `ticket sidebar status "<phase>"`, `ticket sidebar progress <0..1> "<label>"`, `ticket sidebar log [--level warning] "<text>"` | Run by the lead from its worktree. Finds the right workspace from the directory |
+| Status | `ticket status` | One line per open ticket: branch, commits ahead, clean or dirty, lead condition, workspace |
+| Watch | `ticket watch` (or `--once`) | Every 60 s: reports a lead waiting on a permission prompt, idle, failed, rate limited, gone, or busy with no activity for 15 min (`--stale`). One alert per change, in the lead's sidebar and as a cmux notification, plus a message to `TICKET_ORCHESTRATOR` if set. It never restarts, approves or types anything |
+| Close | `ticket close <KEY>` | Closes the workspace, stops and removes the background session (its conversation is kept), removes the worktree and deletes the branch once it, or its PR, is merged. Refuses with uncommitted changes. `--force` closes an unmerged ticket but keeps its branch |
 
 Rules:
 
-1. Between `start` and `launch`, fill every section of the brief. Write the question format the owner wants in its
-   "Questions" section.
+1. Between `start` and `launch`, fill every section of the brief, including the `Summary:` line and the question
+   format the owner wants in the "Questions" section.
 2. Run `close` only after the owner says the ticket is done. Show the owner the `ticket status` line first.
-3. If a command refuses, report its message as it is. Do not work around it by hand.
-4. Environment overrides: `TICKET_BASE` (default `origin/main`), `TICKET_MODEL` (`opus`), `TICKET_EFFORT` (`high`).
+3. When `ticket watch` reports something, tell the owner. Never answer a lead's permission prompt yourself.
+4. If a command refuses, report its message as it is. Do not work around it by hand.
+5. Environment overrides: `TICKET_BASE` (`origin/main`), `TICKET_MODEL` (`opus`), `TICKET_EFFORT` (`high`),
+   `TICKET_ORCHESTRATOR` (the workspace the watchdog messages).

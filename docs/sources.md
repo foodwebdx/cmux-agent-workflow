@@ -38,6 +38,8 @@ Where each piece of this repo comes from and what I changed. "Author's own" mean
 |---|---|---|---|
 | [plugin.json and marketplace.json](../plugins/cmux-agent-workflow/.claude-plugin/plugin.json) | Package the repo as a Claude Code plugin and a one-plugin marketplace | Author's own. Formats from the Claude Code plugin docs: https://code.claude.com/docs/en/plugins/manifest-reference and https://code.claude.com/docs/en/plugin-marketplaces | Not applicable |
 | [ticket](../plugins/cmux-agent-workflow/bin/ticket) | Command that starts, launches, lists and closes a ticket's worktree and workspace | Author's own. It scripts the steps my orchestrator used to run by hand | Not applicable |
+| [lead-sidebar.sh](../plugins/cmux-agent-workflow/hooks/scripts/lead-sidebar.sh) | Heartbeat and sidebar log for leads | Author's own. Hook events from https://code.claude.com/docs/en/hooks; background sessions (`claude --bg`, `claude agents --json`, `claude attach`) from the Claude Code CLI help, checked on version 2.1.346 | Not applicable |
+| `ticket watch` | Watchdog that only reports | Author's own. Ideas taken, not code: a failure-mode table from public watchdogs for coding agents such as https://github.com/asheshgoplani/agent-deck and https://github.com/palios-taey/claude-code-api-watchdog, and cmux's session restore (https://cmux.com/docs/session-restore) | Not applicable |
 | [ask-before-outward.sh](../plugins/cmux-agent-workflow/hooks/scripts/ask-before-outward.sh) and [hooks.json](../plugins/cmux-agent-workflow/hooks/hooks.json) | PreToolUse hook that makes Claude Code ask before outward actions | Author's own. The `ask` decision and matcher rules are from https://code.claude.com/docs/en/hooks | Not applicable |
 
 ## Templates and docs

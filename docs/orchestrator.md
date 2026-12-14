@@ -53,21 +53,29 @@ Then the orchestrator adds to the registry every decision already taken, with wh
 ticket launch <ticket>
 ```
 
-`ticket launch` refuses while the brief still has lines copied unchanged from the template, and it refuses to start a second lead in a worktree that already has a workspace. What it runs is:
+`ticket launch` refuses while the brief still has lines copied unchanged from the template, and it refuses to start a second lead for the same ticket. By default it starts the lead as a Claude Code background session and opens a cmux workspace that shows it:
 
 ```bash
-cmux workspace create --name "<ticket> <short title>" --cwd <repo>/.claude/worktrees/<ticket> \
-  --focus false \
-  --command "claude --model opus --effort high -n lead-<ticket> 'Read <repo>/docs/briefs/lead-<ticket>.md in full, then start.'"
+cd <repo>/.claude/worktrees/<ticket>
+claude --bg -n lead-<ticket> --model opus --effort high --disallowedTools EnterWorktree -- \
+  "Read <repo>/docs/briefs/lead-<ticket>.md in full, then start."
+cmux workspace create --name "<ticket> <short title>" --description "<the brief's Summary line>" \
+  --cwd <repo>/.claude/worktrees/<ticket> --focus false --command "claude attach lead-<ticket>"
 ```
 
+A background session belongs to Claude Code, not to the terminal. If it crashes, Claude Code restarts it within seconds with the same conversation, and closing or quitting cmux only detaches the view. `--disallowedTools EnterWorktree` matters: in my tests a background session sometimes created its own extra worktree, and the lead has to stay in the ticket's worktree. `ticket launch --interactive` runs the lead in the workspace's terminal instead, the way I worked before.
+
 `--focus false` leaves my screen where it is. `-n lead-<ticket>` gives the session a name the orchestrator can message. Right after, it sends the lead a short first message: which decisions are closed, which phase to start with, and what it may not do (push, open a PR, publish).
+
+The workspace's sidebar shows the lead at a glance: the description from the brief, the phase, a progress bar, a log, plus the branch, the folder and the PR, which cmux adds by itself. The lead updates the phase, progress and log with `ticket sidebar status|progress|log`, which finds the workspace from the worktree. The plugin's hooks add a log line each time a subagent starts or finishes.
 
 ### 4. Watch
 
 The orchestrator does not poll. Leads message it when they finish a phase, hit a question or break, and cmux wakes an idle session when a message arrives, so the orchestrator can sit idle too. When I ask for a status, or a lead has been quiet longer than its phase should take, it looks before it writes anything: `ListAgents` says whether the lead is busy, and `cmux read-screen` shows what it is doing.
 
 Usually a quiet lead is running a long test suite or waiting on a permission prompt. Only I can answer a prompt, so the orchestrator tells me which workspace is asking and what. If the lead is stuck, going around in circles or waiting for something that will never come, the orchestrator sends it one concrete next step. If the session died, it starts a new lead in the same worktree with the same brief. The registry holds the decisions and the log of every subagent launched, so the new lead continues from there.
+
+`ticket watch` does the looking for me. I run it in its own cmux workspace. Every 60 seconds it reads `claude agents --json` and a heartbeat file that the plugin's hooks write on every tool call, and it reports a lead that is waiting on a permission prompt, idle, failed, stopped by a rate limit, gone, or busy with no activity for 15 minutes. Each alert goes to the lead's sidebar log, to a cmux notification and, if `TICKET_ORCHESTRATOR` is set, to the orchestrator as a message. It alerts once per change, and it waits one more check before calling a lead gone, because a crashed background lead is back within about 15 seconds. It never restarts a lead, never answers a prompt and never types into a terminal. Restarting a crashed lead is Claude Code's job; deciding what to do with a stuck one is mine.
 
 ### 5. Carry questions and answers
 
@@ -106,7 +114,7 @@ For me a merged ticket is not a finished one. The ticket stays open until the pe
 ticket close <ticket>
 ```
 
-`ticket close` refuses if the worktree has uncommitted changes. It closes the cmux workspace that runs in the worktree, removes the worktree and deletes the branch once the branch, or its PR, is merged. An unmerged branch is kept; `--force` closes the ticket anyway and still keeps the branch.
+`ticket close` refuses if the worktree has uncommitted changes. It closes the cmux workspace that runs in the worktree, stops and removes the lead's background session (Claude Code keeps its conversation), removes the worktree and deletes the branch once the branch, or its PR, is merged. An unmerged branch is kept; `--force` closes the ticket anyway and still keeps the branch.
 
 The brief and the registry stay in `docs/`. It reminds me which of those files I still have to commit myself.
 

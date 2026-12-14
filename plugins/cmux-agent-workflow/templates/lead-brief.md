@@ -5,6 +5,8 @@ The orchestrator fills this in for each ticket and saves it as `<repo>/docs/brie
 ```markdown
 # Lead brief: <ticket key> <one-line title>
 
+Summary: <one line for the cmux sidebar, e.g. "lead-<ticket>: add the new column and its tests">
+
 You are **lead-<ticket>**, the lead for this ticket, in your own cmux workspace ("<workspace title>") and worktree
 (`<repo>/.claude/worktrees/<ticket>`, branch `<type>/<ticket>-<slug>` from `origin/main` at <sha>). You report to the
 **orchestrator** (session name `<orchestrator session>`, cmux workspace "<orchestrator workspace>"). Reply to the
@@ -61,8 +63,10 @@ recommendation, a deadline, a link to the registry entry. Write it here so every
   (role, purpose, result).
 - Small commits with a clear prefix and the ticket key, files staged one by one, no AI attribution, nothing under
   `docs/`. Linter floor = the current total on your branch; do not go over it.
-- cmux status: `cmux set-status phase "<text>" --workspace <yours>`, `cmux set-progress <0..1> --label "<text>"`,
-  `cmux log --source lead-<ticket> "<milestone>"`. Never change the user's focus.
+- Sidebar: at every phase run `ticket sidebar status "<phase>"`, `ticket sidebar progress <0..1> "<phase>"` and
+  `ticket sidebar log "<milestone>"` (they find your workspace from your worktree; plain `cmux set-status` may land in
+  another workspace when you run in the background). At the end, `ticket sidebar progress 1 "done"`. Never change
+  the user's focus.
 - No push, no PR, no publish, no release. The orchestrator does those with the owner's OK.
 
 ## Done means
