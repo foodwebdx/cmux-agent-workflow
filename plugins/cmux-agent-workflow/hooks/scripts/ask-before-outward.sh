@@ -44,6 +44,10 @@ fi
 if has "${GH}release[[:space:]]+(create|edit|delete|upload)${E}"; then
   ask "This changes a GitHub release. Only the owner approves this."
 fi
+# A "yes" to a lead's permission request: the owner confirms it here, in the orchestrator's own prompt.
+if has "${S}([^[:space:]]*/)?ticket[[:space:]]+approve[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+yes${E}"; then
+  ask "This approves a lead's permission request. Only the owner approves this."
+fi
 # git tag creates a tag unless it only lists (-l/--list, -n, --contains, no arguments).
 if has "${GIT}tag${E}"; then
   if ! has "${GIT}tag[[:space:]]*($|[;&|)]|(-l|--list|-n[0-9]*|--contains|--merged|--no-merged|--points-at|--sort)([[:space:]=]|$))"; then
