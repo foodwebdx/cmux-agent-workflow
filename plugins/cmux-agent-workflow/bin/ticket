@@ -31,7 +31,9 @@ Usage:
 
 Run it from anywhere inside the repo (main checkout or a worktree).
 Environment: TICKET_BASE (origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), TICKET_ORCHESTRATOR (the
-orchestrator's cmux workspace; default: the one `ticket launch` was last run from), CMUX_BIN (cmux), CLAUDE_BIN.
+orchestrator's cmux workspace; default: the one `ticket launch` was last run from), TICKET_AGENT_RULES (rules file
+the agents read; default .claude/agent-rules.md, not created when the repo has its own .claude/*rules*.md), CMUX_BIN,
+CLAUDE_BIN.
 EOF
 }
 
@@ -227,7 +229,15 @@ cmd_start() {
   copy_template "$TEMPLATES/decision-registry.md" "$ROOT/docs/decisions/$key.md" "$key"
   copy_template "$TEMPLATES/lead-brief.md" "$ROOT/docs/briefs/lead-$key.md" "$key"
   copy_template "$TEMPLATES/shared-lead-rules.md" "$ROOT/docs/briefs/_shared-lead-rules.md" "$key"
-  copy_template "$TEMPLATES/agent-rules.md" "$ROOT/.claude/agent-rules.md" "$key"
+  # The agents read a rules file. Copy the generic one only when the repo has none of its own
+  # (for example .claude/hc-agents-rules.md); TICKET_AGENT_RULES names a different path.
+  local rules=${TICKET_AGENT_RULES:-.claude/agent-rules.md} own
+  own=$(cd "$ROOT" && ls .claude/*rules*.md 2>/dev/null | grep -vx "$rules" | head -n 1 || true)
+  if [ -n "$own" ] && [ ! -e "$ROOT/$rules" ]; then
+    echo "  kept the repo's own agent rules ($own); no generic $rules created"
+  else
+    copy_template "$TEMPLATES/agent-rules.md" "$ROOT/$rules" "$key"
+  fi
 
   mkdir -p "$STATE_DIR"
   printf 'BRANCH=%s\nTITLE=%s\n' "$branch" "$title" >"$STATE_DIR/$key.env"
