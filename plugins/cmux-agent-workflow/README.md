@@ -35,6 +35,8 @@ The hook never approves anything by itself: it either asks you or stays silent a
 
 The hooks need `jq`. Without it, every call that reaches the script asks.
 
+The owner talks only to the orchestrator, so lead status shows up in the orchestrator's sidebar row: one pill per lead, plus a log, while the lead workspaces sit in a collapsed group under it.
+
 A second script, `hooks/scripts/lead-sidebar.sh`, runs on PostToolUse, SubagentStart, SubagentStop, Notification, StopFailure, Stop and SessionStart. It does nothing unless the session's directory is a ticket worktree created by `ticket start`. In a lead it writes a heartbeat file (`.claude/tickets/<KEY>.heartbeat`) that `ticket watch` reads, and logs each subagent start and finish, and any failure, in the lead's cmux sidebar.
 
 ## Before you use the agents
