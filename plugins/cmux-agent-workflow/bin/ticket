@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# ticket: prepare, launch, list and close one ticket's git worktree and cmux workspace.
+# Source: author's own. See docs/orchestrator.md and docs/sources.md in the cmux-agent-workflow repo.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  ticket start  <KEY> <slug> "<title>"   Worktree + branch from the base, decision registry and brief skeleton
+  ticket launch <KEY>                    Open the lead in its own cmux workspace (refuses while the brief is unfilled)
+  ticket status                          One line per open ticket: branch, commits ahead, dirty, workspace
+  ticket close  <KEY> [--force]          Close the workspace, remove the worktree, delete the branch if merged
+
+Run it from anywhere inside the repo (main checkout or a worktree).
+Environment: TICKET_BASE (default origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), CMUX_BIN (cmux).
+EOF
+}
+
+die() { echo "ticket: $*" >&2; exit 1; }
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+TEMPLATES="$SCRIPT_DIR/../templates"
+CMUX=${CMUX_BIN:-cmux}
+BASE=${TICKET_BASE:-origin/main}
+MODEL=${TICKET_MODEL:-opus}
+EFFORT=${TICKET_EFFORT:-high}
+
+common_dir=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not inside a git repository"
+ROOT=$(dirname "$common_dir")
+STATE_DIR="$ROOT/.claude/tickets"
+
+valid_name() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; }
+
+load_state() {
+  local key=$1
+  valid_name "$key" || die "invalid ticket key: $key"
+  [ -f "$STATE_DIR/$key.env" ] || die "no ticket $key (run: ticket start $key <slug> \"<title>\")"
+  BRANCH=$(sed -n 's/^BRANCH=//p' "$STATE_DIR/$key.env")
+  TITLE=$(sed -n 's/^TITLE=//p' "$STATE_DIR/$key.env")
+  WT="$ROOT/.claude/worktrees/$key"
+  BRIEF="$ROOT/docs/briefs/lead-$key.md"
+}
+
+# Prints the ref of the cmux workspace whose directory is the ticket's worktree, or nothing.
+workspace_ref() {
+  command -v "$CMUX" >/dev/null 2>&1 || return 0
+  "$CMUX" workspace list --json 2>/dev/null |
+    jq -r --arg d "$1" '.workspaces[]? | select(.current_directory == $d) | .ref' 2>/dev/null | head -n 1
+}
+
+fetch_base() {
+  local remote=${BASE%%/*}
+  if [ "$remote" != "$BASE" ] && git -C "$ROOT" remote get-url "$remote" >/dev/null 2>&1; then
+    git -C "$ROOT" fetch --quiet "$remote"
+  fi
+}
+
+copy_template() { # template, destination, key
+  [ -e "$2" ] && { echo "  kept existing $2"; return; }
+  [ -f "$1" ] || die "template not found: $1"
+  mkdir -p "$(dirname "$2")"
+  sed "s/<ticket>/$3/g" "$1" >"$2"
+  echo "  created $2"
+}
+
+cmd_start() {
+  [ $# -eq 3 ] || { usage; exit 1; }
+  local key=$1 slug=$2 title=$3
+  valid_name "$key" || die "invalid ticket key: $key"
+  valid_name "$slug" || die "invalid slug: $slug"
+  case $title in *$'\n'*) die "the title must be one line" ;; esac
+  local wt="$ROOT/.claude/worktrees/$key" branch="feat/$key-$slug"
+  [ -e "$STATE_DIR/$key.env" ] && die "ticket $key already started"
+  [ -e "$wt" ] && die "$wt already exists"
+  git -C "$ROOT" show-ref --verify --quiet "refs/heads/$branch" && die "branch $branch already exists"
+
+  fetch_base
+  git -C "$ROOT" rev-parse --verify --quiet "$BASE^{commit}" >/dev/null || die "base $BASE not found (set TICKET_BASE)"
+  git -C "$ROOT" worktree add --quiet "$wt" -b "$branch" "$BASE"
+  echo "  worktree $wt on $branch (from $BASE)"
+
+  copy_template "$TEMPLATES/decision-registry.md" "$ROOT/docs/$key-decisions.md" "$key"
+  copy_template "$TEMPLATES/lead-brief.md" "$ROOT/docs/briefs/lead-$key.md" "$key"
+  copy_template "$TEMPLATES/agent-rules.md" "$ROOT/.claude/agent-rules.md" "$key"
+
+  mkdir -p "$STATE_DIR"
+  printf 'BRANCH=%s\nTITLE=%s\n' "$branch" "$title" >"$STATE_DIR/$key.env"
+
+  for p in .claude/worktrees .claude/tickets; do
+    git -C "$ROOT" check-ignore -q "$p/x" || echo "  warning: $p/ is not in .gitignore"
+  done
+  echo "Next: fill docs/briefs/lead-$key.md, then run: ticket launch $key"
+}
+
+cmd_launch() {
+  [ $# -eq 1 ] || { usage; exit 1; }
+  load_state "$1"
+  [ -d "$WT" ] || die "worktree $WT is missing"
+  [ -f "$BRIEF" ] || die "brief $BRIEF is missing"
+  # A line copied unchanged from the template that still holds a <placeholder> means the brief is unfilled.
+  local unfilled
+  unfilled=$(grep -Fx -f <(grep '<' "$TEMPLATES/lead-brief.md" | sed "s/<ticket>/$1/g" | grep '<') "$BRIEF" | grep -c . || true)
+  [ "$unfilled" -eq 0 ] || die "brief still has $unfilled unfilled template lines: $BRIEF"
+  command -v "$CMUX" >/dev/null 2>&1 || die "cmux not found"
+  local ref
+  ref=$(workspace_ref "$WT")
+  [ -z "$ref" ] || die "a workspace already runs in this worktree ($ref); not starting a second lead"
+
+  local run
+  run="claude --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "Read $BRIEF in full, then start.")"
+  "$CMUX" workspace create --name "$1 $TITLE" --cwd "$WT" --focus false --command "$run"
+  echo "Launched lead-$1. Message it with SendMessage to lead-$1, or: $CMUX agent message \"$1 $TITLE\" \"<text>\""
+}
+
+cmd_status() {
+  [ -d "$STATE_DIR" ] || { echo "no open tickets"; return; }
+  local f any=0
+  for f in "$STATE_DIR"/*.env; do
+    [ -e "$f" ] || continue
+    any=1
+    local key ahead dirty ref
+    key=$(basename "$f" .env)
+    load_state "$key"
+    if [ -d "$WT" ]; then
+      ahead=$(git -C "$WT" rev-list --count "$BASE..HEAD" 2>/dev/null || echo "?")
+      [ -n "$(git -C "$WT" status --porcelain)" ] && dirty="dirty" || dirty="clean"
+    else
+      ahead="-"; dirty="no worktree"
+    fi
+    ref=$(workspace_ref "$WT")
+    printf '%-14s %-40s ahead=%-4s %-11s workspace=%s\n' "$key" "$BRANCH" "$ahead" "$dirty" "${ref:--}"
+  done
+  [ $any -eq 1 ] || echo "no open tickets"
+}
+
+branch_merged() { # prints "ancestor", "pr" or nothing
+  if git -C "$ROOT" merge-base --is-ancestor "$BRANCH" "$BASE" 2>/dev/null; then echo ancestor; return; fi
+  if command -v gh >/dev/null 2>&1; then
+    local n
+    n=$(cd "$ROOT" && gh pr list --head "$BRANCH" --state merged --json number --jq 'length' 2>/dev/null || echo 0)
+    [ "${n:-0}" -gt 0 ] && echo pr
+  fi
+  return 0
+}
+
+cmd_close() {
+  [ $# -ge 1 ] && [ $# -le 2 ] || { usage; exit 1; }
+  local force=0
+  [ "${2:-}" = "--force" ] && force=1
+  [ $# -eq 2 ] && [ $force -eq 0 ] && { usage; exit 1; }
+  load_state "$1"
+
+  if [ -d "$WT" ] && [ -n "$(git -C "$WT" status --porcelain)" ]; then
+    die "worktree $WT has uncommitted changes; commit or discard them first (close never throws work away)"
+  fi
+  fetch_base
+  local merged
+  merged=$(branch_merged)
+  if [ -z "$merged" ] && [ $force -eq 0 ]; then
+    die "$BRANCH is not merged into $BASE and has no merged PR. Use --force to close anyway (the branch is kept)."
+  fi
+
+  local ref
+  ref=$(workspace_ref "$WT")
+  if [ -n "$ref" ]; then
+    "$CMUX" close-workspace --workspace "$ref" >/dev/null && echo "  closed workspace $ref"
+  fi
+  if [ -d "$WT" ]; then
+    git -C "$ROOT" worktree remove "$WT" && echo "  removed worktree $WT"
+  fi
+  case $merged in
+    ancestor) git -C "$ROOT" branch -d "$BRANCH" >/dev/null && echo "  deleted branch $BRANCH" ;;
+    pr) git -C "$ROOT" branch -D "$BRANCH" >/dev/null && echo "  deleted branch $BRANCH (its PR was merged)" ;;
+    *) echo "  kept branch $BRANCH (not merged)" ;;
+  esac
+  rm -f "$STATE_DIR/$1.env"
+  echo "The registry and the brief stay in docs/. Commit them yourself if you keep them in git."
+}
+
+sub=${1:-}
+[ $# -gt 0 ] && shift
+case $sub in
+  start) cmd_start "$@" ;;
+  launch) cmd_launch "$@" ;;
+  status) cmd_status "$@" ;;
+  close) cmd_close "$@" ;;
+  -h|--help|help|"") usage ;;
+  *) usage; exit 1 ;;
+esac
