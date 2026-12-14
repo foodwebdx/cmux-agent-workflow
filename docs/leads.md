@@ -13,8 +13,8 @@ brief ──> read ──> gap-finder ──> test-author ──> implementer �
                └── open questions go up to the orchestrator at any point
 ```
 
-1. Brief. The orchestrator writes a brief in English (template: [../templates/lead-brief.md](../templates/lead-brief.md)). It says what the ticket is, which decisions are already taken ("do not reopen"), what is still open, what the lead may do without asking, the hard rules, and what "done" means.
-2. Read. The lead reads the brief, the shared lead rules ([../templates/shared-lead-rules.md](../templates/shared-lead-rules.md)), the agent rules, its registry and the context files the brief points to.
+1. Brief. The orchestrator writes a brief in English (template: [../plugins/cmux-agent-workflow/templates/lead-brief.md](../plugins/cmux-agent-workflow/templates/lead-brief.md)). It says what the ticket is, which decisions are already taken ("do not reopen"), what is still open, what the lead may do without asking, the hard rules, and what "done" means.
+2. Read. The lead reads the brief, the shared lead rules ([../plugins/cmux-agent-workflow/templates/shared-lead-rules.md](../plugins/cmux-agent-workflow/templates/shared-lead-rules.md)), the agent rules, its registry and the context files the brief points to.
 3. Gap-finder at the start lists what the ticket does not cover yet: criteria without a test, edge cases, open questions. They go into the registry as open questions.
 4. Test-author writes one test per acceptance criterion, before the code exists, and tells the implementer what fails.
 5. Implementer makes the tests pass in small commits, one topic each, suite green and linter count not above main.
@@ -28,7 +28,7 @@ At most two subagents run at a time, all in the lead's worktree.
 
 ## The decision registry
 
-Each ticket has one markdown file (template: [../templates/decision-registry.md](../templates/decision-registry.md)). It lives in the main checkout's `docs/`, outside the worktree, so it survives when the worktree is removed. It holds:
+Each ticket has one markdown file (template: [../plugins/cmux-agent-workflow/templates/decision-registry.md](../plugins/cmux-agent-workflow/templates/decision-registry.md)). It lives in the main checkout's `docs/`, outside the worktree, so it survives when the worktree is removed. It holds:
 
 - numbered decisions (D1, D2, ...) with context, options, what was chosen, who decided and when;
 - open questions waiting for me;
@@ -41,7 +41,7 @@ When I come back to a ticket weeks later, or a coworker picks it up, the registr
 
 Anything the brief and the registry do not settle (behaviour, data shown, texts, security, scope, names of fields or tools) is an open question. The lead writes it in the registry, sends it up, and keeps working on whatever does not depend on the answer. The orchestrator collects questions from all leads and brings them to me. My answer goes back to the lead, which records it with the date.
 
-How a question is worded and how you answer it is yours to choose. I do not publish my format here on purpose: write your own in the lead brief template ([../templates/lead-brief.md](../templates/lead-brief.md), section "Questions") so every lead uses the same one.
+How a question is worded and how you answer it is yours to choose. I do not publish my format here on purpose: write your own in the lead brief template ([../plugins/cmux-agent-workflow/templates/lead-brief.md](../plugins/cmux-agent-workflow/templates/lead-brief.md), section "Questions") so every lead uses the same one.
 
 Leads never ask me on their own screen. One lead did, with a list of A/B/C/D questions, and I had to go to its workspace to answer. I asked for its questions to come through the orchestrator instead, so all of them reach me in one chat.
 

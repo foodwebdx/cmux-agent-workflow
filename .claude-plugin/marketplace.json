@@ -1,0 +1,16 @@
+{
+  "name": "cmux-agent-workflow",
+  "owner": { "name": "Santiago Fernandez" },
+  "metadata": {
+    "description": "An orchestrator, one lead per ticket and focused subagents for Claude Code inside cmux."
+  },
+  "plugins": [
+    {
+      "name": "cmux-agent-workflow",
+      "source": "./plugins/cmux-agent-workflow",
+      "description": "Ticket agents, a ticket command for worktrees and cmux workspaces, and hooks that make Claude Code ask before anything leaves the machine.",
+      "category": "productivity",
+      "homepage": "https://github.com/foodwebdx/cmux-agent-workflow"
+    }
+  ]
+}

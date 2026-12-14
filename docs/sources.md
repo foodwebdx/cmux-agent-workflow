@@ -15,10 +15,10 @@ Where each piece of this repo comes from and what I changed. "Author's own" mean
 
 | Item | What it is | Where it comes from | What I changed |
 |---|---|---|---|
-| [humanizer](../skills/humanizer/) | Rewrites text to remove the usual signs of AI writing | https://github.com/blader/humanizer (MIT, Siqi Chen). Its patterns come from Wikipedia's "Signs of AI writing" (https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing), and the SKILL.md cites a research paper (arXiv 2606.04177). | Copied as installed on my machine, with its MIT license next to it. I only added a "Source:" line. |
-| [council](../skills/council/) | Runs a council of Opus subagents on one hard question: independent answers, anonymous cross-ranking, one synthesis | Author's own adaptation of Andrej Karpathy's llm-council idea (https://github.com/karpathy/llm-council) | Nothing besides the "Source:" line. It had no project details. |
-| [santi-voice](../skills/santi-voice/) | Drafts chat messages in my Colombian Spanish voice | Author's own | Instructions translated to English; people's names in the examples replaced with `<name>`; one example made generic |
-| [video-insights](../skills/video-insights/) | Analyzes a video with a fixed ingestion prompt and turns it into answers, a skill or an agent | Author's own. It wraps the `watch` skill of the claude-video plugin (https://github.com/bradautomates/claude-video, MIT). | Company and project names, my machine's paths and my local setup replaced with generic text |
+| [humanizer](../plugins/cmux-agent-workflow/skills/humanizer/) | Rewrites text to remove the usual signs of AI writing | https://github.com/blader/humanizer (MIT, Siqi Chen). Its patterns come from Wikipedia's "Signs of AI writing" (https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing), and the SKILL.md cites a research paper (arXiv 2606.04177). | Copied as installed on my machine, with its MIT license next to it. I only added a "Source:" line. |
+| [council](../plugins/cmux-agent-workflow/skills/council/) | Runs a council of Opus subagents on one hard question: independent answers, anonymous cross-ranking, one synthesis | Author's own adaptation of Andrej Karpathy's llm-council idea (https://github.com/karpathy/llm-council) | Nothing besides the "Source:" line. It had no project details. |
+| [santi-voice](../examples/skills/santi-voice/) | Drafts chat messages in my Colombian Spanish voice | Author's own | Instructions translated to English; people's names in the examples replaced with `<name>`; one example made generic |
+| [video-insights](../examples/skills/video-insights/) | Analyzes a video with a fixed ingestion prompt and turns it into answers, a skill or an agent | Author's own. It wraps the `watch` skill of the claude-video plugin (https://github.com/bradautomates/claude-video, MIT). | Company and project names, my machine's paths and my local setup replaced with generic text |
 | cmux-cli, cmux-browser, cmux-workspace, cmux-ref, cmux-artifact | Skills that teach an agent to use the cmux CLI and browser without disturbing the user | https://github.com/manaflow-ai/cmux-skills, installed from commit 34027c77, reviewed 2026-11-23 | Not copied. Install them from their repo. |
 | code-review, security-review | Review skills the guardian agent runs | Built into Claude Code | Not copied |
 
@@ -26,17 +26,25 @@ Where each piece of this repo comes from and what I changed. "Author's own" mean
 
 | Item | What it is | Where it comes from | What I changed |
 |---|---|---|---|
-| [gap-finder, test-author, implementer, page-integrator, verifier, guardian](../agents/) | The subagents a lead launches for each step of a ticket | Author's own, written for a private project | Project names, file names, URLs, ticket keys and product rules replaced with generic placeholders. I added two rules that lived only in briefs and memory files (tests are untouchable, no binaries from the internet) to the shared rules. |
-| [shared-rules.md](../agents/shared-rules.md) | The rules every ticket agent reads first | Author's own | Same cleaning as above |
-| [ticket-writer](../agents/ticket-writer.md) | Drafts tickets for readers with no context | Author's own | Tracker project, custom field ids, fix versions and tool names replaced with placeholders; product examples made generic |
-| [council-member, council-chair](../agents/) | The members and the chair of a council run | Author's own adaptation of llm-council (https://github.com/karpathy/llm-council) | Nothing besides the "Source:" line |
+| [gap-finder, test-author, implementer, page-integrator, verifier, guardian](../plugins/cmux-agent-workflow/agents/) | The subagents a lead launches for each step of a ticket | Author's own, written for a private project | Project names, file names, URLs, ticket keys and product rules replaced with generic placeholders. I added two rules that lived only in briefs and memory files (tests are untouchable, no binaries from the internet) to the shared rules. |
+| [agent-rules.md](../plugins/cmux-agent-workflow/templates/agent-rules.md) | The rules every ticket agent reads first | Author's own | Same cleaning as above |
+| [ticket-writer](../plugins/cmux-agent-workflow/agents/ticket-writer.md) | Drafts tickets for readers with no context | Author's own | Tracker project, custom field ids, fix versions and tool names replaced with placeholders; product examples made generic |
+| [council-member, council-chair](../plugins/cmux-agent-workflow/agents/) | The members and the chair of a council run | Author's own adaptation of llm-council (https://github.com/karpathy/llm-council) | Nothing besides the "Source:" line |
 | general-purpose | Claude Code's built-in subagent | Built into Claude Code | Not copied |
+
+## Plugin
+
+| Item | What it is | Where it comes from | What I changed |
+|---|---|---|---|
+| [plugin.json and marketplace.json](../plugins/cmux-agent-workflow/.claude-plugin/plugin.json) | Package the repo as a Claude Code plugin and a one-plugin marketplace | Author's own. Formats from the Claude Code plugin docs: https://code.claude.com/docs/en/plugins/manifest-reference and https://code.claude.com/docs/en/plugin-marketplaces | Not applicable |
+| [ticket](../plugins/cmux-agent-workflow/bin/ticket) | Command that starts, launches, lists and closes a ticket's worktree and workspace | Author's own. It scripts the steps my orchestrator used to run by hand | Not applicable |
+| [ask-before-outward.sh](../plugins/cmux-agent-workflow/hooks/scripts/ask-before-outward.sh) and [hooks.json](../plugins/cmux-agent-workflow/hooks/hooks.json) | PreToolUse hook that makes Claude Code ask before outward actions | Author's own. The `ask` decision and matcher rules are from https://code.claude.com/docs/en/hooks | Not applicable |
 
 ## Templates and docs
 
 | Item | What it is | Where it comes from | What I changed |
 |---|---|---|---|
-| [templates/lead-brief.md](../templates/lead-brief.md), [templates/shared-lead-rules.md](../templates/shared-lead-rules.md) | Brief and common rules for a lead | Author's own: built from three real lead briefs and the shared lead rules of a private project | Everything project-specific removed; the structure and rules kept |
-| [templates/decision-registry.md](../templates/decision-registry.md) | Per-ticket decision log | Author's own, from the registries the leads keep | Written as a blank template |
-| [templates/tickets.md](../templates/tickets.md) | Story, follow-up/bug and spike templates, story-point scale | Author's own, taken from the ticket-writer agent | Project names and examples made generic |
+| [templates/lead-brief.md](../plugins/cmux-agent-workflow/templates/lead-brief.md), [templates/shared-lead-rules.md](../plugins/cmux-agent-workflow/templates/shared-lead-rules.md) | Brief and common rules for a lead | Author's own: built from three real lead briefs and the shared lead rules of a private project | Everything project-specific removed; the structure and rules kept |
+| [templates/decision-registry.md](../plugins/cmux-agent-workflow/templates/decision-registry.md) | Per-ticket decision log | Author's own, from the registries the leads keep | Written as a blank template |
+| [templates/tickets.md](../plugins/cmux-agent-workflow/templates/tickets.md) | Story, follow-up/bug and spike templates, story-point scale | Author's own, taken from the ticket-writer agent | Project names and examples made generic |
 | [docs/](./) | How the workflow runs | Author's own, from my orchestrator handoff notes and my saved working rules | Written for this repo; every project fact removed |
