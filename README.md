@@ -64,6 +64,7 @@ More in [docs/why-cmux.md](docs/why-cmux.md).
 | [docs/known-issues.md](docs/known-issues.md) | The two cmux bugs that shape recovery, why they happen, and what is still manual |
 | [docs/sources.md](docs/sources.md) | Where each piece comes from and what I changed |
 | [plugins/cmux-agent-workflow/](plugins/cmux-agent-workflow/) | The Claude Code plugin: agents, the `ticket` command and skill, the council and humanizer skills, the hooks, the templates |
+| [tests/](tests/) | Tests for the hooks and the `ticket` command. CI runs them on every pull request |
 | [examples/skills/](examples/skills/) | Two personal skills (my chat voice, video analysis) as patterns for your own. The plugin does not install them |
 
 ## Install the plugin
@@ -171,6 +172,24 @@ Work in a throwaway repo first. Add `.claude/worktrees/` and `.claude/tickets/` 
    ```
 
 Run `cmux --help` on your version before you script anything else. I checked the cmux commands here against cmux 0.65.2.
+
+## Running the tests
+
+```bash
+bash tests/run.sh            # every test file
+bash tests/run.sh ticket     # only the files whose name contains "ticket"
+```
+
+The tests need bash, git and jq. `cmux`, `claude` and `gh` are replaced by stubs that log their calls, and each test works in a throwaway repo in a temporary folder, so a run never touches your cmux, your Claude sessions or GitHub. GitHub Actions runs the same command on Ubuntu and macOS for every pull request and every push to main ([.github/workflows/tests.yml](.github/workflows/tests.yml)).
+
+| File | What it covers |
+|---|---|
+| [tests/test-outward-hook.sh](tests/test-outward-hook.sh) | Which commands and MCP tools make Claude Code ask, and which pass |
+| [tests/test-lead-hooks.sh](tests/test-lead-hooks.sh) | The lead hooks: only the lead's own session counts, questions and permission requests reach the orchestrator, the heartbeat, subagent log lines and the loop detector |
+| [tests/test-ticket.sh](tests/test-ticket.sh) | Every `ticket` subcommand, with its refusals, the watchdog conditions and the restore paths |
+| [tests/test-manifests.sh](tests/test-manifests.sh) | The JSON manifests parse and agree, hooks point at scripts that exist, and every script passes `bash -n` |
+
+Before a release, also run `claude plugin validate plugins/cmux-agent-workflow` and `claude plugin validate .`. CI skips them because they would need Claude Code installed on the runner.
 
 ## License
 
