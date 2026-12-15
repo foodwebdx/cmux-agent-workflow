@@ -30,7 +30,7 @@ Usage:
                                           merged
 
 Run it from anywhere inside the repo (main checkout or a worktree).
-Environment: TICKET_BASE (origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), TICKET_ORCHESTRATOR (the
+Environment: TICKET_LEADS_GROUP (cmux group for lead workspaces, default Leads), TICKET_BASE (origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), TICKET_ORCHESTRATOR (the
 orchestrator's cmux workspace; default: the one `ticket launch` was last run from), TICKET_AGENT_RULES (rules file
 the agents read; default .claude/agent-rules.md, not created when the repo has its own .claude/*rules*.md), CMUX_BIN,
 CLAUDE_BIN.
@@ -148,17 +148,15 @@ dash_phase() { # key
   dash_pill "$1" "${phase:-starting}${pct:+ · $pct%}"
 }
 
-# The cmux group that holds the lead workspaces, anchored on the orchestrator's workspace. Created collapsed.
+# The cmux group that holds the lead workspaces: "Leads" (TICKET_LEADS_GROUP), anchored on a workspace cmux generates,
+# so the orchestrator keeps its own normal workspace row. Created collapsed.
 leads_group() {
-  local orch ref group title
-  orch=$(orch_ws)
-  [ -n "$orch" ] || return 0
-  ref=$("$CMUX" workspace list --json 2>/dev/null | jq -r --arg o "$orch" '.workspaces[]? | select(.id == $o or .ref == $o or .custom_title == $o) | .ref' | head -n 1)
-  [ -n "$ref" ] || return 0
-  group=$("$CMUX" workspace-group list --json 2>/dev/null | jq -r --arg r "$ref" '.groups[]? | select(.anchor_workspace_ref == $r) | .ref' | head -n 1)
+  local name=${TICKET_LEADS_GROUP:-Leads} group
+  group=$("$CMUX" workspace-group list --json 2>/dev/null |
+    jq -r --arg n "$name" '[.groups[]? | select(.name == $n)][0].ref // empty')
   if [ -z "$group" ]; then
-    title=$("$CMUX" workspace list --json 2>/dev/null | jq -r --arg r "$ref" '.workspaces[]? | select(.ref == $r) | .custom_title // "Orchestrator"')
-    group=$("$CMUX" workspace-group create --name "$title" --from "$ref" 2>/dev/null | grep -oE 'workspace_group:[0-9]+' | head -n 1)
+    group=$("$CMUX" workspace-group create --name "$name" --idempotency-key "ticket-leads-$name" 2>/dev/null |
+      grep -oE 'workspace_group:[0-9]+' | head -n 1)
     [ -n "$group" ] && "$CMUX" workspace-group collapse "$group" >/dev/null 2>&1
   fi
   echo "$group"
