@@ -48,6 +48,10 @@ A second script, `hooks/scripts/lead-sidebar.sh`, runs on PostToolUse, SubagentS
 
 Both lead scripts act only in the lead's own session. The hook's session id has to match the `SESSION_ID` in `.claude/tickets/<KEY>.env`, and the session has to be in the ticket's worktree. The lead's subagents run under its session id, so they count as the lead. Any other session in the worktree, such as the orchestrator after a `cd` there or a Claude Code someone opened by hand, gets Claude Code's normal behaviour. `ticket launch` saves the id before an interactive lead starts. For a background lead it reads the id from `claude agents` right after the launch, because `claude --bg` ignores `--session-id`. A copy of the lead under a new id, for example from `claude --bg --resume <id>` with extra flags or with `--fork-session`, does not count as the lead.
 
+## Tests
+
+The tests for the hooks and the `ticket` command are in the repo's [tests/](../../tests/) folder. Run `bash tests/run.sh` from the repo root. The [README](../../README.md#running-the-tests) says what each file covers and how CI runs them.
+
 ## Before you use the agents
 
 - Replace the placeholders (`<build script>`, the tracker and chat tool names in `ticket-writer.md`) with your own.
