@@ -1,0 +1,29 @@
+# Runs the plugin tests (tests/run.sh) on every pull request and on pushes to main.
+# The tests need only bash, git and jq, which both runner images ship; cmux, claude and gh are stubs.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tool versions
+        run: |
+          bash --version | head -n 1
+          git --version
+          jq --version
+      - name: Run the tests
+        run: bash tests/run.sh
