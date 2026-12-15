@@ -10,6 +10,17 @@ Leads used to pick the recommended option themselves and mark it in the log for 
 
 Two exceptions. Purely visual tweaks (font, spacing, colour) the agent can decide and show me on a test page. In overnight mode the lead takes the most conservative option and logs the question for the morning.
 
+## Every decision is written down
+
+A decision that is only in a chat is lost the next time a session restarts or the context gets summarized. So every decision gets a line in a file, with what was decided, the options that were on the table, who decided, when, and why.
+
+- Inside a ticket, the lead keeps the decision registry ([template](../plugins/cmux-agent-workflow/templates/decision-registry.md)): numbered decisions (D1, D2, ...), the open questions and my answers with the date, every subagent it launched, and the choices it made overnight for me to confirm in the morning. Sessions cite a decision by number instead of copying its context.
+- When I answer a lead through the orchestrator, the answer goes into that registry the same day, as I gave it. If the lead cannot write there, the orchestrator does.
+- Decisions that are not about one ticket (a working rule, a release policy, how the tools behave) go to the orchestrator's memory, one small file per rule, with the reason I gave. The reason is what lets a later session apply the rule to a case it does not spell out.
+- Changes to the tooling itself are explained where people will look for them: the PR description says why, and the docs say what changed and what is still open, like [known-issues.md](known-issues.md).
+
+When I come back to a ticket weeks later, or a coworker picks it up, the registry answers "why is it like this?" without anyone having to remember.
+
 ## Show me the exact text first
 
 Before anything is posted (a ticket, a comment, a chat draft, a PR description) I see the exact text. A "yes, do that" on an option is not an OK on the wording.
