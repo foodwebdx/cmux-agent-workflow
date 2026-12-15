@@ -59,7 +59,17 @@ if [ "$event" = PermissionRequest ]; then
     if $i.command then $i.command
     elif $i.file_path then $i.file_path
     else ($i | tostring | .[0:300]) end')
-  printf '%s' "$input" | jq -c --arg id "$id" '{id: $id, tool: .tool_name, input: .tool_input}' >"$dir/$id.json"
+  # pid: `ticket pending` and `ticket watch` drop a request whose hook is gone.
+  printf '%s' "$input" | jq -c --arg id "$id" --argjson pid $$ '{id: $id, pid: $pid, tool: .tool_name, input: .tool_input}' >"$dir/$id.json"
+  # Answered on the lead's own screen: "No" or Esc stops this hook (SIGTERM); "Yes" lets it run on, and lead-sidebar.sh
+  # marks the request resolved when the same call shows up in PostToolUse. Either way, no request or pill is left behind.
+  answered_elsewhere() {
+    rm -f "$dir/$id.json" "$dir/$id.decision" "$dir/$id.resolved"
+    pill "working"
+    tell_orchestrator "lead-$key: request $id answered" "lead-$key: permission request $id was answered on the lead's own screen. Nothing to do; do not run ticket approve for it."
+    exit 0
+  }
+  trap answered_elsewhere TERM INT HUP
   tell_orchestrator "lead-$key needs a permission" "lead-$key asks permission (request $id):
 tool: $tool
 $what
@@ -70,6 +80,7 @@ Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
   while [ $waited -lt "$wait" ]; do
     if [ -f "$dir/$id.decision" ]; then
       answer=$(head -n 1 "$dir/$id.decision")
+      trap - TERM INT HUP
       rm -f "$dir/$id.json" "$dir/$id.decision"
       pill "working"
       if [ "$answer" = yes ]; then
@@ -80,9 +91,11 @@ Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
       fi
       exit 0
     fi
-    sleep 2
+    [ -f "$dir/$id.resolved" ] && answered_elsewhere
+    sleep 2 >/dev/null 2>&1 & wait $! # wait, unlike a plain sleep, lets the trap run as soon as the signal arrives
     waited=$((waited + 2))
   done
+  trap - TERM INT HUP
   rm -f "$dir/$id.json"
   pill "permission timed out" "#ff9500"
   jq -cn '{hookSpecificOutput: {hookEventName: "PermissionRequest", decision: {behavior: "deny",

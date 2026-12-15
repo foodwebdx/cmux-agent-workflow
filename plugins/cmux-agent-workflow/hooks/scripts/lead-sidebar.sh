@@ -27,6 +27,16 @@ case $event in
   *) echo "$now $event" >"$state/$key.heartbeat" ;;
 esac
 
+# A permission request the owner answered "Yes" to on the lead's own screen: the call ran, so tell the hook that waits
+# for it (lead-questions.sh) to stop waiting.
+if [ "$event" = PostToolUse ]; then
+  for r in "$state/$key.requests"/*.json; do
+    [ -e "$r" ] || continue
+    printf '%s' "$input" | jq -e --slurpfile r "$r" '$r[0].tool == .tool_name and $r[0].input == .tool_input' >/dev/null &&
+      touch "${r%.json}.resolved"
+  done
+fi
+
 # Loop check: the same tool call (name and input) 5 or more times among the last 8 calls marks the lead as looping.
 # Polling tools repeat by design and are left out.
 if [ "$event" = PostToolUse ]; then
