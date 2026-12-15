@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Lead hooks: keep a heartbeat for `ticket watch` and show subagent activity in the lead's cmux sidebar.
-# Acts only in sessions whose directory is a ticket worktree (<repo>/.claude/worktrees/<KEY>) started with `ticket start`.
+# Acts only in the ticket's lead: the hook's session id must match the SESSION_ID that `ticket launch` saved in
+# <repo>/.claude/tickets/<KEY>.env, and its directory must be the ticket worktree (<repo>/.claude/worktrees/<KEY>).
 # Source: author's own. See docs/sources.md.
 input=$(cat)
 command -v jq >/dev/null 2>&1 || exit 0
@@ -10,7 +11,10 @@ root=${cwd%%/.claude/worktrees/*}
 key=${cwd#"$root"/.claude/worktrees/}
 key=${key%%/*}
 state="$root/.claude/tickets"
-[ -f "$state/$key.env" ] || exit 0
+# Only the lead itself: another session (the orchestrator inspecting the worktree, a manual claude) has a different id.
+sid=$(printf '%s' "$input" | jq -r '.session_id // empty')
+lead=$(sed -n 's/^SESSION_ID=//p' "$state/$key.env" 2>/dev/null)
+[ -n "$sid" ] && [ "$sid" = "$lead" ] || exit 0
 
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty')
 now=$(date +%s)

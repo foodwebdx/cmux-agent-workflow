@@ -288,6 +288,9 @@ cmd_launch() {
     die "lead-$1 is already running (claude agents); not starting a second lead"
   fi
   local prompt="Read $BRIEF in full, then start."
+  # The plugin's hooks act only in the session whose id is the ticket's SESSION_ID, so the orchestrator or anyone else
+  # working in the worktree is never taken for the lead. `claude --bg` ignores --session-id: its id is recorded from
+  # `claude agents` right after it starts. An interactive lead gets its id here, saved before it starts.
   local open
   if [ "$mode" = bg ]; then
     command -v "$CLAUDE" >/dev/null 2>&1 || die "claude not found"
@@ -301,7 +304,10 @@ cmd_launch() {
     fi
     open="claude attach $(printf %q "lead-$1")"
   else
-    open="claude --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")"
+    local sid
+    sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
+    set_state "$1" SESSION_ID "$sid"
+    open="claude --session-id $sid --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")"
   fi
   set_state "$1" MODE "$mode"
   if [ -z "${TICKET_ORCHESTRATOR:-}" ] && [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
