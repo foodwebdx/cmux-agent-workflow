@@ -2,7 +2,8 @@
 # Lead hooks: the owner only talks to the orchestrator, so a lead's questions and permission prompts go there.
 # - PreToolUse on AskUserQuestion: forward the questions to the orchestrator and tell the lead to wait for the answer.
 # - PermissionRequest: send the request to the orchestrator and wait for `ticket approve <KEY> <id> yes|no`.
-# Acts only in sessions whose directory is a ticket worktree (<repo>/.claude/worktrees/<KEY>) started with `ticket start`.
+# Acts only in the ticket's lead: the hook's session id must match the SESSION_ID that `ticket launch` saved in
+# <repo>/.claude/tickets/<KEY>.env, and its directory must be the ticket worktree (<repo>/.claude/worktrees/<KEY>).
 # Source: author's own. See docs/sources.md.
 input=$(cat)
 command -v jq >/dev/null 2>&1 || exit 0
@@ -12,7 +13,10 @@ root=${cwd%%/.claude/worktrees/*}
 key=${cwd#"$root"/.claude/worktrees/}
 key=${key%%/*}
 state="$root/.claude/tickets"
-[ -f "$state/$key.env" ] || exit 0
+# Only the lead itself: another session (the orchestrator inspecting the worktree, a manual claude) has a different id.
+sid=$(printf '%s' "$input" | jq -r '.session_id // empty')
+lead=$(sed -n 's/^SESSION_ID=//p' "$state/$key.env" 2>/dev/null)
+[ -n "$sid" ] && [ "$sid" = "$lead" ] || exit 0
 
 cmux=${CMUX_BIN:-cmux}
 orch=${TICKET_ORCHESTRATOR:-}
@@ -55,7 +59,17 @@ if [ "$event" = PermissionRequest ]; then
     if $i.command then $i.command
     elif $i.file_path then $i.file_path
     else ($i | tostring | .[0:300]) end')
-  printf '%s' "$input" | jq -c --arg id "$id" '{id: $id, tool: .tool_name, input: .tool_input}' >"$dir/$id.json"
+  # pid: `ticket pending` and `ticket watch` drop a request whose hook is gone.
+  printf '%s' "$input" | jq -c --arg id "$id" --argjson pid $$ '{id: $id, pid: $pid, tool: .tool_name, input: .tool_input}' >"$dir/$id.json"
+  # Answered on the lead's own screen: "No" or Esc stops this hook (SIGTERM); "Yes" lets it run on, and lead-sidebar.sh
+  # marks the request resolved when the same call shows up in PostToolUse. Either way, no request or pill is left behind.
+  answered_elsewhere() {
+    rm -f "$dir/$id.json" "$dir/$id.decision" "$dir/$id.resolved"
+    pill "working"
+    tell_orchestrator "lead-$key: request $id answered" "lead-$key: permission request $id was answered on the lead's own screen. Nothing to do; do not run ticket approve for it."
+    exit 0
+  }
+  trap answered_elsewhere TERM INT HUP
   tell_orchestrator "lead-$key needs a permission" "lead-$key asks permission (request $id):
 tool: $tool
 $what
@@ -66,6 +80,7 @@ Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
   while [ $waited -lt "$wait" ]; do
     if [ -f "$dir/$id.decision" ]; then
       answer=$(head -n 1 "$dir/$id.decision")
+      trap - TERM INT HUP
       rm -f "$dir/$id.json" "$dir/$id.decision"
       pill "working"
       if [ "$answer" = yes ]; then
@@ -76,9 +91,11 @@ Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
       fi
       exit 0
     fi
-    sleep 2
+    [ -f "$dir/$id.resolved" ] && answered_elsewhere
+    sleep 2 >/dev/null 2>&1 & wait $! # wait, unlike a plain sleep, lets the trap run as soon as the signal arrives
     waited=$((waited + 2))
   done
+  trap - TERM INT HUP
   rm -f "$dir/$id.json"
   pill "permission timed out" "#ff9500"
   jq -cn '{hookSpecificOutput: {hookEventName: "PermissionRequest", decision: {behavior: "deny",
