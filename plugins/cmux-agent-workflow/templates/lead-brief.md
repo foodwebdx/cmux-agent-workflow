@@ -63,10 +63,10 @@ recommendation, a deadline, a link to the registry entry. Write it here so every
   (role, purpose, result).
 - Small commits with a clear prefix and the ticket key, files staged one by one, no AI attribution, nothing under
   `docs/`. Linter floor = the current total on your branch; do not go over it.
-- Sidebar: at every phase run `ticket sidebar status "<phase>"`, `ticket sidebar progress <0..1> "<phase>"` and
-  `ticket sidebar log "<milestone>"` (they find your workspace from your worktree; plain `cmux set-status` may land in
-  another workspace when you run in the background). At the end, `ticket sidebar progress 1 "done"`. Never change
-  the user's focus.
+- Sidebar: when a phase starts, run `ticket sidebar phase` with its number: 1 gap-finder, 2 tests, 3 implementer,
+  4 page (skip it without a page-integrator), 5 verifier, 6 guardian. At the end, `ticket sidebar phase done`. Log
+  milestones with `ticket sidebar log "..."`. Both find your workspace from your worktree; plain `cmux set-status`
+  may land in another workspace when you run in the background. Never change the user's focus.
 - No push, no PR, no publish, no release. The orchestrator does those with the owner's OK.
 
 ## Done means

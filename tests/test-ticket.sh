@@ -12,6 +12,8 @@ check "start: creates the worktree on feat/<KEY>-<slug> from the base" '[ "$(git
 check "start: saves branch and title in the ticket state" 'grep -qx "BRANCH=feat/T1-demo" "$R/.claude/tickets/T1.env" && grep -qx "TITLE=Demo ticket" "$R/.claude/tickets/T1.env"'
 check "start: creates the registry, the brief and the shared lead rules" '[ -f "$R/docs/decisions/T1.md" ] && [ -f "$R/docs/briefs/lead-T1.md" ] && [ -f "$R/docs/briefs/_shared-lead-rules.md" ]'
 check "start: the brief is the fenced template with <ticket> filled in" 'head -n 1 "$R/docs/briefs/lead-T1.md" | grep -q "^# Lead brief: " && grep -q "lead-T1" "$R/docs/briefs/lead-T1.md" && ! grep -q "<ticket>" "$R/docs/briefs/lead-T1.md" && ! grep -q "^\`\`\`" "$R/docs/briefs/lead-T1.md"'
+check "start: the brief and the shared rules ask for the standard phases, not free text" '(for f in "$R/docs/briefs/lead-T1.md" "$R/docs/briefs/_shared-lead-rules.md"; do grep -q "ticket sidebar phase" "$f" && grep -q "1 gap-finder" "$f" && grep -q "3 implementer" "$f" && grep -q "6 guardian" "$f" && grep -q "ticket sidebar phase done" "$f" && ! grep -q "sidebar status \"<phase>\"" "$f" || exit 1; done)'
+check "start: the brief's fixed \"How to work\" lines hold no placeholder (launch would count them as unfilled)" '! awk "/^## How to work/{s=1; next} /^## /{s=0} s" "$R/docs/briefs/lead-T1.md" | grep -q "<"'
 check "start: copies the generic agent rules when the repo has none" '[ -f "$R/.claude/agent-rules.md" ]'
 check "start: no .gitignore warning when both folders are ignored" '! grep -q warning <<<"$out" && grep -q "Next: fill docs/briefs/lead-T1.md" <<<"$out"'
 out=$(cd "$R" && ticket start T1 demo "Again" 2>&1)
