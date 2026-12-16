@@ -42,7 +42,7 @@ cmux is a macOS terminal app for running many coding agents side by side. Each w
 
 - running many Claude Code sessions, each with its own screen and name;
 - giving each ticket its own workspace and worktree, so tickets do not step on each other;
-- reading another workspace's terminal with `cmux read-screen`, and messaging the agent in it with `cmux agent message`;
+- reading another workspace's terminal with `cmux terminal <id> screen read`, and messaging the agent in it with `cmux agent message`;
 - read-only checks of the dashboard page in the built-in browser;
 - checking on leads from my phone;
 - closing a finished ticket with one command.
@@ -69,7 +69,7 @@ More in [docs/why-cmux.md](docs/why-cmux.md).
 
 ## Install the plugin
 
-You need macOS, cmux, Claude Code, `git`, `jq` and, for `ticket close` on squash merges, the GitHub CLI `gh`.
+You need macOS, cmux 2.0 or later, Claude Code, `git`, `jq` and, for `ticket close` on squash merges, the GitHub CLI `gh`.
 
 ```bash
 claude plugin marketplace add foodwebdx/cmux-agent-workflow
@@ -86,6 +86,22 @@ What you get:
 - Hooks in each lead that keep a heartbeat for `ticket watch` and log every subagent in the sidebar.
 - The templates the `ticket` command copies: lead brief, decision registry, shared lead rules, agent rules.
 
+With cmux 0.x, stay on plugin 0.4.x: cmux 2 replaced the CLI, and `ticket` stops with a message when it finds a cmux older than 2.0.
+
+### Sidebar rows in cmux 2
+
+A cmux 2 sidebar row shows only the icon, the name and a progress bar by default. To see the leads' pills, the last log line, the branch, the folder and the PR on each row, as in cmux 0.x, turn on these settings (the plugin does not change your cmux settings):
+
+```bash
+cmux settings set sidebar.workspaceRow.agentStatus true   # the lead pills and the agents' status, one line each
+cmux settings set sidebar.workspaceRow.log true           # the newest log line
+cmux settings set sidebar.workspaceRow.branch true
+cmux settings set sidebar.workspaceRow.directory true
+cmux settings set sidebar.workspaceRow.pullRequest true
+```
+
+The same items also exist per kind of row (`sidebar.workspaceRow.agent.*`, `terminal.*`, `browser.*`, `mixed.*`), so check them if a row ignores the general setting. `sidebar.workspaceRow.lines` sets the whole layout instead, up to 3 lines of 6 items.
+
 ## The `ticket` command
 
 `ticket` runs a ticket's lifecycle. The orchestrator runs it; leads only use `ticket sidebar`. The owner runs none of it.
@@ -96,7 +112,7 @@ What you get:
 |---|---|---|
 | `ticket start <KEY> <slug> "<title>"` | Opening a ticket | Creates branch `feat/<KEY>-<slug>` from `origin/main` and its worktree in `.claude/worktrees/<KEY>`, the decision registry `docs/decisions/<KEY>.md` and a brief skeleton `docs/briefs/lead-<KEY>.md`. If the repo already has its own agent rules file (`.claude/*rules*.md`), it does not add the generic one. |
 | (the orchestrator fills in the brief) | Between start and launch | Including the `Summary:` line, which becomes the workspace description in the sidebar. |
-| `ticket launch <KEY>` | Starting the lead | Checks that the brief is filled in and that no lead runs for the ticket yet. Starts `lead-<KEY>` as a background session (`claude --bg`), opens a workspace for it in the collapsed leads group with `claude attach`, saves its session id, adds its pill to the orchestrator's sidebar row, and starts the watchdog if it is not running. |
+| `ticket launch <KEY>` | Starting the lead | Checks that the brief is filled in and that no lead runs for the ticket yet. Opens a workspace for the lead in the collapsed leads group, starts `lead-<KEY>` as a background session (`claude --bg`) with that workspace's terminal as its cmux identity, attaches the terminal to it with `claude attach`, saves its session id, adds its pill to the orchestrator's sidebar row, and starts the watchdog if it is not running. |
 | `ticket sidebar phase\|log` | Used by the lead at every phase | `phase 1` to `6` and `phase done` set a standard phase name with a fixed progress: 1 gap-finder 10%, 2 tests 25%, 3 implementer 40%, 4 page 60% (only with a page-integrator), 5 verifier 75%, 6 guardian 90%, done 100%. `log` adds a milestone. Both update the lead's sidebar and its pill and log lines in the orchestrator's row. `status` and `progress` still take free text. |
 | `ticket close <KEY>` | When the owner confirms the ticket is done | Closes the workspace, stops and removes the background session (its conversation is kept), removes the worktree, deletes the branch once it is merged, and clears the pill. It refuses with uncommitted changes and never deletes an unmerged branch. |
 
@@ -105,7 +121,7 @@ What you get:
 | Command | What it does |
 |---|---|
 | `ticket status` | One line per open ticket: branch, commits ahead, clean or dirty, lead condition, workspace. |
-| `ticket watch` | The watchdog, in its own workspace. Every 60 seconds it checks for a lead that waits on a permission, is idle, failed, hit a rate limit, is gone, loops, or has been busy with no activity for 15 minutes. It alerts once per change, on the orchestrator's row and as a message to the orchestrator. A silent lead first gets a nudge from the orchestrator; if it stays silent, the watchdog stops and resumes it in the same session, at most twice an hour. A loop is only reported. |
+| `ticket watch` | The watchdog, in its own workspace. Every 60 seconds it checks for a lead that waits on a permission, is idle, failed, hit a rate limit, is gone, loops, or has been busy with no activity for 15 minutes. It alerts once per change: at once on the orchestrator's row and as a notification, and as a `cmux agent message` that the orchestrator reads at its next turn. A silent lead first gets a nudge from the orchestrator; if it stays silent, the watchdog stops and resumes it in the same session, at most twice an hour. A loop is only reported. |
 
 ### Lead questions and permissions
 
@@ -118,14 +134,14 @@ What you get:
 
 | Command | What it does |
 |---|---|
-| `ticket restore` | Run by the orchestrator when it starts, after reading the handoff. For each ticket it resumes the lead in its own session if it is not running, and reopens its workspace if it is missing or shows a plain shell. It also redraws the pills (cmux does not keep them), puts the workspaces back in the group, collapses it, and starts the watchdog if needed. It leaves alone whatever is already running. [docs/known-issues.md](docs/known-issues.md) explains why this is needed. |
+| `ticket restore` | Run by the orchestrator when it starts, after reading the handoff. For each ticket it resumes the lead in its own session if it is not running, and reopens its workspace if it is missing or shows a plain shell. It also redraws the pills from the saved state, puts the workspaces back in the group, collapses it, and starts the watchdog if needed. It leaves alone whatever is already running. [docs/known-issues.md](docs/known-issues.md) explains why this is needed. |
 
 ### What happens without any command
 
 The plugin's hooks, inside each lead:
 
 - an `AskUserQuestion` from the lead reaches the orchestrator instead of waiting on the lead's screen;
-- a permission request from the lead reaches the orchestrator right away and waits for the owner's answer;
+- a permission request from the lead reaches the orchestrator right away and waits for the owner's answer, and cmux marks the lead's tab as needing the owner until it is answered;
 - each subagent's start and finish goes to the log;
 - a heartbeat for the watchdog is written, and a loop is marked when there is one;
 - any push, PR change, tag, release, GitHub comment, chat message, ticket write or page publish stops at a Claude Code prompt.
@@ -161,9 +177,11 @@ Work in a throwaway repo first. Add `.claude/worktrees/` and `.claude/tickets/` 
    ```bash
    ticket status
    ticket watch --once
-   cmux read-screen --workspace "DEMO First lead" --lines 40
-   cmux agent message "DEMO First lead" --from orchestrator "Status in 3 lines, please."
+   cmux workspace list --name "DEMO First lead" --tree --json   # its terminal id
+   cmux terminal <terminal id> screen read --lines 40
    ```
+
+   To message the lead, ask the orchestrator to send `SendMessage` to `lead-DEMO`, for example "Status in 3 lines, please."
 
 5. When the lead reports the ticket done, have the orchestrator check the branch (git log, test run) before you look at it. Once it is merged, close it. `ticket close` refuses if the worktree has uncommitted changes, and keeps the branch if it is not merged:
 
@@ -171,7 +189,7 @@ Work in a throwaway repo first. Add `.claude/worktrees/` and `.claude/tickets/` 
    ticket close DEMO
    ```
 
-Run `cmux --help` on your version before you script anything else. I checked the cmux commands here against cmux 0.65.2.
+Run `cmux --help` on your version before you script anything else. I checked the cmux commands here against cmux 2.0.0.
 
 ## Running the tests
 

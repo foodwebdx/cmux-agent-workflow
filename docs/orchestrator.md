@@ -23,7 +23,7 @@ A new orchestrator session does this before anything else:
 
 1. Reads the latest handoff file in full, then the memory index.
 2. Runs `ticket restore`. After cmux or the Mac restarts, it resumes every lead that is not running from the session id saved at launch, and reopens every lead workspace that is missing or shows a plain shell. Leads that are running are left alone.
-3. Lists what is alive with `cmux workspace list` and `ListAgents`, and reads the last lines of each lead's screen with `cmux read-screen --workspace "<title>" --lines 40`.
+3. Lists what is alive with `cmux workspace list --tree` and `ListAgents`, and reads the last lines of each lead's screen with `cmux terminal <terminal id> screen read --lines 40`.
 4. Compares that with the handoff. A lead the handoff calls busy that is now idle, or a workspace the handoff does not mention, goes to the top of the status.
 5. Gives me a short status, including what `ticket restore` did, and waits. After a restart it does not pick work back up by itself, because I may have decided things after the handoff was written.
 
@@ -54,29 +54,33 @@ Then the orchestrator adds to the registry every decision already taken, with wh
 ticket launch <ticket>
 ```
 
-`ticket launch` refuses while the brief still has lines copied unchanged from the template, and it refuses to start a second lead for the same ticket. By default it starts the lead as a Claude Code background session and opens a cmux workspace that shows it:
+`ticket launch` refuses while the brief still has lines copied unchanged from the template, and it refuses to start a second lead for the same ticket. By default it opens a cmux workspace for the lead, starts the lead as a Claude Code background session, and attaches the workspace's terminal to it:
 
 ```bash
+cmux workspace create --name "<ticket> <short title>" --cwd <repo>/.claude/worktrees/<ticket> --json
+cmux workspace <ws id> update --description "<the brief's Summary line>"
+cmux workspace group <Leads group id> add --workspace <ws id>
 cd <repo>/.claude/worktrees/<ticket>
-claude --bg -n lead-<ticket> --model opus --effort high --disallowedTools EnterWorktree -- \
-  "Read <repo>/docs/briefs/lead-<ticket>.md in full, then start."
-cmux workspace create --name "<ticket> <short title>" --description "<the brief's Summary line>" \
-  --cwd <repo>/.claude/worktrees/<ticket> --focus false --command "claude attach lead-<ticket>"
+CMUX_TUI_TERMINAL_ID=<its terminal id> claude --bg -n lead-<ticket> --model opus --effort high \
+  --disallowedTools EnterWorktree -- "Read <repo>/docs/briefs/lead-<ticket>.md in full, then start."
+cmux terminal <its terminal id> send --text "claude attach lead-<ticket>" --wait none
 ```
+
+The workspace comes first so the lead can start with that workspace's terminal as its cmux identity, and without the orchestrator's. A cmux command the lead runs without a target then lands in its own workspace, not in mine or in whatever I am looking at ([known-issues.md](known-issues.md), bug 2).
 
 A background session belongs to Claude Code, not to the terminal. If it crashes, Claude Code restarts it within seconds with the same conversation, and closing or quitting cmux only detaches the view. `--disallowedTools EnterWorktree` matters: in my tests a background session sometimes created its own extra worktree, and the lead has to stay in the ticket's worktree. `ticket launch --interactive` runs the lead in the workspace's terminal instead, the way I worked before.
 
-`--focus false` leaves my screen where it is. `-n lead-<ticket>` gives the session a name the orchestrator can message. Right after, it sends the lead a short first message: which decisions are closed, which phase to start with, and what it may not do (push, open a PR, publish).
+cmux 2 does not move my focus to a new workspace unless a command asks for it with `--focus`. `-n lead-<ticket>` gives the session a name the orchestrator can message. Right after, it sends the lead a short first message: which decisions are closed, which phase to start with, and what it may not do (push, open a PR, publish).
 
-I only talk to the orchestrator, so I read the leads from the orchestrator's row in the cmux sidebar. Each lead has a pill there, like `T2 · 3 implementer · 40%`, that turns orange with the condition when `ticket watch` reports something, and the orchestrator's log collects the leads' milestones, finished subagents and watchdog alerts. The orchestrator keeps its own normal workspace row. The lead workspaces sit in a separate collapsed cmux group called "Leads", anchored on a workspace cmux generates, so they take one row until I open the group to look at a lead in detail. I first anchored the group on the orchestrator's workspace, but cmux draws a group's anchor as a folder header, and the orchestrator stopped looking like a workspace. There each lead has its own sidebar: the description from the brief, phase, progress bar, log, branch, folder and PR. The lead updates both with `ticket sidebar phase|log`. Every lead uses the same phase names and progress (1 gap-finder to 6 guardian, then done), so I can compare leads without opening them. The plugin's hooks add a line each time a subagent starts or finishes.
+I only talk to the orchestrator, so I read the leads from the orchestrator's row in the cmux sidebar. Each lead has a pill there, like `T2 · 3 implementer · 40%`, that turns orange with the condition when `ticket watch` reports something, and the orchestrator's log collects the leads' milestones, finished subagents and watchdog alerts. The orchestrator keeps its own normal workspace row. The lead workspaces sit in a separate collapsed cmux group called "Leads", so they take one row until I open the group to look at a lead in detail. There each lead has its own row: the description from the brief, phase, progress bar, log, branch, folder and PR. The lead updates both with `ticket sidebar phase|log`. Every lead uses the same phase names and progress (1 gap-finder to 6 guardian, then done), so I can compare leads without opening them. The plugin's hooks add a line each time a subagent starts or finishes. cmux 2 draws a short row by default (name, icon, progress); the README lists the row settings that show the pills, the log, the branch, the folder and the PR.
 
 ### 4. Watch
 
-The orchestrator does not poll. Leads message it when they finish a phase, hit a question or break, and cmux wakes an idle session when a message arrives, so the orchestrator can sit idle too. When I ask for a status, or a lead has been quiet longer than its phase should take, it looks before it writes anything: `ListAgents` says whether the lead is busy, and `cmux read-screen` shows what it is doing.
+The orchestrator does not poll. Leads message it with `SendMessage` when they finish a phase, hit a question or break. When I ask for a status, or a lead has been quiet longer than its phase should take, it looks before it writes anything: `ListAgents` says whether the lead is busy, and `cmux terminal <terminal id> screen read` shows what it is doing.
 
 Usually a quiet lead is running a long test suite or waiting on a permission prompt. Only I can answer a prompt, so the orchestrator tells me which workspace is asking and what. If the lead is stuck, going around in circles or waiting for something that will never come, the orchestrator sends it one concrete next step. If the session died, it starts a new lead in the same worktree with the same brief. The registry holds the decisions and the log of every subagent launched, so the new lead continues from there.
 
-`ticket watch` does the looking for me. `ticket launch` and `ticket restore` start it in its own cmux workspace, inside the leads group, whenever it is not running. Every 60 seconds it reads `claude agents --json` and a heartbeat file that the plugin's hooks write on every tool call, and it reports a lead that is waiting on a permission prompt, idle, failed, stopped by a rate limit, gone, looping (the same tool call 5 times among its last 8, which it reports and never restarts), or busy with no activity for 15 minutes. Each alert changes the lead's pill in the orchestrator's row, adds a log line and a cmux notification there, and reaches the orchestrator as a cmux message. It alerts once per change, and it waits one more check before calling a lead gone, because a crashed background lead is back within about 15 seconds. For a lead that is busy with no activity, the orchestrator sends it one `SendMessage` asking for its status: a background session does not read cmux messages sent to its workspace, so the watchdog cannot nudge it directly. If the lead is still silent 10 minutes later, the watchdog stops it and resumes the same session, at most twice an hour; after that it only reports. It never answers a prompt and never types into a terminal.
+`ticket watch` does the looking for me. `ticket launch` and `ticket restore` start it in its own cmux workspace, inside the leads group, whenever it is not running. Every 60 seconds it reads `claude agents --json` and a heartbeat file that the plugin's hooks write on every tool call, and it reports a lead that is waiting on a permission prompt, idle, failed, stopped by a rate limit, gone, looping (the same tool call 5 times among its last 8, which it reports and never restarts), or busy with no activity for 15 minutes. Each alert changes the lead's pill in the orchestrator's row and adds a log line and a cmux notification there, which I see at once. It also sends the orchestrator a `cmux agent message` to its terminal. cmux delivers that message at the agent's next turn: when the orchestrator is busy it reads the alert at its next tool call, and when it is idle the alert waits until I write to it. It alerts once per change, and it waits one more check before calling a lead gone, because a crashed background lead is back within about 15 seconds. For a lead that is busy with no activity, the orchestrator sends it one `SendMessage` asking for its status: that is how a background session gets messages, so the watchdog cannot nudge it directly. If the lead is still silent 10 minutes later, the watchdog stops it and resumes the same session, at most twice an hour; after that it only reports. It never answers a prompt and never types into a terminal.
 
 ### 5. Carry questions and answers
 
@@ -125,9 +129,11 @@ The brief and the registry stay in `docs/`. It reminds me which of those files I
 
 [known-issues.md](known-issues.md) explains the two cmux bugs behind this section and lists, case by case, what recovers by itself and what is still manual.
 
-The idea comes from a demo of the Rex terminal by reemus_dev (https://www.youtube.com/watch?v=zZYWQRE-0xs, 12:12 to 13:13): record which pane runs which agent and session id, and when the app comes back, run `claude --resume <id>` in that pane. Here the record is the ticket's state file (`.claude/tickets/<KEY>.env`, with its `SESSION_ID`) plus a cmux resume binding on the lead's terminal (`cmux surface resume set`).
+The idea comes from a demo of the Rex terminal by reemus_dev (https://www.youtube.com/watch?v=zZYWQRE-0xs, 12:12 to 13:13): record which pane runs which agent and session id, and when the app comes back, run `claude --resume <id>` in that pane. Here the record is the ticket's state file (`.claude/tickets/<KEY>.env`, with its `SESSION_ID`).
 
-What I measured on cmux 0.65.2 after quitting and reopening it:
+On cmux 2.0.0, quitting and reopening brought every Claude tab back running (bug 1 is gone), so the orchestrator starts by itself and runs `ticket restore`.
+
+What I measured earlier on cmux 0.65.2 after quitting and reopening it:
 
 - cmux reopened every workspace. A background lead kept running the whole time, and its workspace came back attached to it.
 - Interactive Claude sessions came back as plain shells, even though cmux had saved an automatic resume command for them. The cmux changelog lists a fix after 0.65.2 ("Claude tabs no longer come back as plain shells").
@@ -135,7 +141,7 @@ What I measured on cmux 0.65.2 after quitting and reopening it:
 - On a second test, cmux re-attached the background leads' workspaces by itself (`claude attach <session id>`) and resumed the interactive leads, but not the orchestrator, which I had to start again with `claude --continue`.
 - Sidebar pills are not saved across a restart, and workspace groups come back expanded.
 
-So `ticket restore` closes the gap without waiting for cmux. It also draws every lead's pill again in the orchestrator's row from the saved phase, progress and last alert, puts lead workspaces back in the group, and collapses the group. Two details it handles: with any extra flag, `claude --bg --resume <id>` starts a copy under a new id instead of continuing the session, and the `claude` that cmux puts first on PATH is a wrapper that adds a flag, so `ticket` calls the real binary for the resume. A background lead's workspace counts as healthy when a `claude attach lead-<KEY>` process runs; cmux's own status pill only appears once the attached session does something.
+So `ticket restore` closes the gap without waiting for cmux. It also draws every lead's pill again in the orchestrator's row from the saved phase, progress and last alert, puts lead workspaces back in the group, and collapses the group. Two details it handles: with any extra flag, `claude --bg --resume <id>` starts a copy under a new id instead of continuing the session, and on cmux 0.x the `claude` first on PATH was a wrapper that added a flag, so `ticket` calls the real binary for the resume. A resumed lead also gets its workspace's terminal as its cmux identity. A background lead's workspace counts as healthy when a `claude attach lead-<KEY>` process runs; cmux's own status pill only appears once the attached session does something.
 
 ## Several tickets at once
 

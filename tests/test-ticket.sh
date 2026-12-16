@@ -2,7 +2,7 @@
 # The ticket command: start, launch, sidebar, status, pending/approve, watch, restore and close, against scratch
 # repos and the cmux/claude/gh stubs from lib.sh.
 . "$(dirname "$0")/lib.sh"
-export TICKET_BASE=main TICKET_NO_WATCH=1 TICKET_ORCHESTRATOR=workspace:1
+export TICKET_BASE=main TICKET_NO_WATCH=1 TICKET_ORCHESTRATOR=ws_1 TICKET_ORCHESTRATOR_TERMINAL=term_1
 
 ## start
 R=$(new_repo start)
@@ -58,9 +58,9 @@ reset_stubs
 out=$(cd "$R" && ticket launch T1 2>&1)
 check "launch: refuses while the brief has template lines" 'grep -q "brief still has [0-9]* unfilled template lines" <<<"$out" && [ ! -s "$STUB/claude.log" ]'
 fill_brief "$R" T1
-workspace_at workspace:7 "$WT"
+workspace_at ws_7 "$WT"
 out=$(cd "$R" && ticket launch T1 2>&1)
-check "launch: refuses when a workspace already runs in the worktree" 'grep -q "a workspace already runs in this worktree (workspace:7)" <<<"$out"'
+check "launch: refuses when a workspace already runs in the worktree" 'grep -q "a workspace already runs in this worktree (ws_7)" <<<"$out"'
 rm -f "$STUB/workspaces.json"
 agent lead-T1 aaaaaaaa-0000-0000-0000-000000000000 123 busy
 out=$(cd "$R" && ticket launch T1 2>&1)
@@ -73,23 +73,25 @@ reset_stubs
 echo "boom" >"$STUB/bg-fail"
 out=$(cd "$R" && ticket launch T1 2>&1)
 check "launch: any other claude --bg failure is reported as it is" 'grep -q "claude --bg failed: boom" <<<"$out" && ! grep -q "^MODE=" "$R/.claude/tickets/T1.env"'
+check "launch: after a failed claude --bg, the workspace it opened is closed again" 'grep -q "^workspace ws_[0-9]* close$" "$STUB/cmux.log" && ! grep -q "send --text claude attach" "$STUB/cmux.log"'
 reset_stubs
 out=$(cd "$R" && ticket launch T1 2>&1)
 sid=$(sed -n 's/^SESSION_ID=//p' "$R/.claude/tickets/T1.env")
 check "launch (bg): starts claude --bg named lead-<KEY>, opus/high, without EnterWorktree" 'grep -q -- "^--bg -n lead-T1 --model opus --effort high --disallowedTools EnterWorktree -- Read .*lead-T1.md in full, then start.$" "$STUB/claude.log"'
 check "launch (bg): saves MODE and the session id claude agents reports" 'grep -qx "MODE=bg" "$R/.claude/tickets/T1.env" && [ -n "$sid" ] && [ "$sid" = "$(jq -r ".[0].sessionId" "$STUB/agents.json")" ]'
-check "launch (bg): opens an unfocused workspace in the Leads group that attaches to the lead" 'grep -q "^workspace create --name T1 Demo ticket --description lead-T1: test ticket --cwd $WT --focus false --group workspace_group:1 --group-placement end --command claude attach lead-T1$" "$STUB/cmux.log"'
-check "launch (bg): binds a resume command with the session id" 'grep -q "surface resume set --workspace workspace:101 --surface surface:5 .*--checkpoint $sid --source ticket -- claude attach lead-T1" "$STUB/cmux.log"'
-check "launch (bg): the orchestrator's row gets the lead's pill and a log line" 'grep -q "^set-status lead-T1 T1 · starting --workspace workspace:1$" "$STUB/cmux.log" && grep -q "^log --workspace workspace:1 --level info --source lead-T1 -- lead-T1 launched (bg): Demo ticket$" "$STUB/cmux.log"'
-check "launch (bg): the lead's own sidebar starts at phase starting" 'grep -q "^set-status --workspace workspace:101 phase starting" "$STUB/cmux.log" && grep -q "^set-progress --workspace workspace:101 0 --label brief$" "$STUB/cmux.log"'
-check "launch (bg): tells the orchestrator how to message the lead" 'grep -q "Launched lead-T1 (bg) in workspace workspace:101. Message it with SendMessage to lead-T1." <<<"$out"'
+check "launch (bg): opens a workspace first (cmux does not focus it), then its terminal attaches to the lead" 'grep -qx "workspace create --name T1 Demo ticket --cwd $WT --json" "$STUB/cmux.log" && grep -qx "terminal term_101 send --text claude attach lead-T1 --wait none" "$STUB/cmux.log"'
+check "launch (bg): the lead runs with the cmux identity of its own workspace's terminal (cmux #31224)" 'grep -qx "CMUX_TUI_TERMINAL_ID=term_101" "$STUB/bg-env"'
+check "launch (bg): the workspace gets the brief's summary and goes into the Leads group" 'grep -qx "workspace ws_101 update --description lead-T1: test ticket" "$STUB/cmux.log" && grep -qx "workspace group grp_1 add --workspace ws_101" "$STUB/cmux.log"'
+check "launch (bg): the orchestrator's row gets the lead's pill and a log line" 'grep -qx "workspace ws_1 status set lead-T1 T1 · starting" "$STUB/cmux.log" && grep -qx "workspace ws_1 log append --level info --source lead-T1 -- lead-T1 launched (bg): Demo ticket" "$STUB/cmux.log"'
+check "launch (bg): the lead's own sidebar starts at phase starting" 'grep -qx "workspace ws_101 status set phase starting --icon play.fill" "$STUB/cmux.log" && grep -qx "workspace ws_101 progress set 0 --label brief" "$STUB/cmux.log"'
+check "launch (bg): tells the orchestrator how to message the lead" 'grep -q "Launched lead-T1 (bg) in workspace ws_101. Message it with SendMessage to lead-T1." <<<"$out"'
 
 fill_brief "$R" T2
 reset_stubs
 out=$(cd "$R" && TICKET_MODEL=sonnet TICKET_EFFORT=low ticket launch T2 --interactive 2>&1)
 sid2=$(sed -n 's/^SESSION_ID=//p' "$R/.claude/tickets/T2.env")
 check "launch (interactive): saves a lowercase uuid as SESSION_ID before the lead starts" '[[ $sid2 =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && grep -qx "MODE=interactive" "$R/.claude/tickets/T2.env"'
-check "launch (interactive): the workspace runs claude with that id, the model, effort and name" 'grep "^workspace create" "$STUB/cmux.log" | grep -q -- "--command claude --session-id $sid2 --model sonnet --effort low -n lead-T2 "'
+check "launch (interactive): the workspace runs claude with that id, the model, effort and name" 'grep "^terminal term_[0-9]* send" "$STUB/cmux.log" | grep -q -- "--text claude --session-id $sid2 --model sonnet --effort low -n lead-T2 .* --wait none$"'
 check "launch (interactive): no background session is started" '[ ! -s "$STUB/claude.log" ] || ! grep -q -- "--bg" "$STUB/claude.log"'
 out=$(cd "$R" && ticket launch T2 --bogus 2>&1)
 check "launch: rejects an unknown flag" 'grep -q "^Usage:" <<<"$out"'
@@ -97,46 +99,68 @@ check "launch: rejects an unknown flag" 'grep -q "^Usage:" <<<"$out"'
 R=$(new_repo launch2)
 (cd "$R" && ticket start T1 demo "Demo" >/dev/null); fill_brief "$R" T1
 reset_stubs
-echo '{"groups":[]}' >"$STUB/groups.json"
-(cd "$R" && env -u TICKET_ORCHESTRATOR CMUX_WORKSPACE_ID=workspace:42 ticket launch T1 >/dev/null 2>&1)
-check "launch: remembers the workspace it was run from as the orchestrator's" '[ "$(cat "$R/.claude/tickets/_orchestrator")" = workspace:42 ]'
-check "launch: creates the Leads group collapsed when it is missing" 'grep -q "^workspace-group create --name Leads" "$STUB/cmux.log" && grep -q "^workspace-group collapse workspace_group:2$" "$STUB/cmux.log"'
+echo '[]' >"$STUB/groups.json"
+(cd "$R" && env -u TICKET_ORCHESTRATOR -u TICKET_ORCHESTRATOR_TERMINAL CMUX_TUI_TERMINAL_ID=term_9 CMUX_WORKSPACE_ID=OLD-UUID \
+  CMUX_SURFACE_ID=OLD-SURFACE CMUX_TUI_SOCKET=/tmp/s.sock ticket launch T1 >/dev/null 2>&1)
+check "launch: remembers the workspace and terminal it was run from as the orchestrator's" '[ "$(cat "$R/.claude/tickets/_orchestrator")" = ws_42 ] && [ "$(cat "$R/.claude/tickets/_orchestrator_terminal")" = term_9 ]'
+check "launch: the background lead gets none of the orchestrator's cmux ids, only the socket and its own terminal (cmux #31224)" '[ "$(grep -c . "$STUB/bg-env")" -eq 2 ] && grep -qx "CMUX_TUI_SOCKET=/tmp/s.sock" "$STUB/bg-env" && grep -q "^CMUX_TUI_TERMINAL_ID=term_[0-9]*$" "$STUB/bg-env" && ! grep -q term_9 "$STUB/bg-env"'
+check "launch: creates the Leads group collapsed when it is missing" 'grep -qx "workspace group create --name Leads --collapse --reuse --json" "$STUB/cmux.log" && grep -q "^workspace group grp_2 add --workspace ws_[0-9]*$" "$STUB/cmux.log"'
+R=$(new_repo launch2b)
+(cd "$R" && ticket start T1 demo "Demo" >/dev/null); fill_brief "$R" T1
+reset_stubs
+(cd "$R" && CMUX_TUI_TERMINAL_ID=term_9 ticket launch T1 >/dev/null 2>&1)
+check "launch: TICKET_ORCHESTRATOR and TICKET_ORCHESTRATOR_TERMINAL win over the terminal it was run from" '[ ! -e "$R/.claude/tickets/_orchestrator" ] && [ ! -e "$R/.claude/tickets/_orchestrator_terminal" ]'
+R=$(new_repo launch3)
+(cd "$R" && ticket start T1 demo "Demo" >/dev/null); fill_brief "$R" T1
+reset_stubs
+(cd "$R" && env -u TICKET_ORCHESTRATOR ticket launch T1 >/dev/null 2>&1)
+check "launch: outside a cmux terminal it does not guess the orchestrator" '[ ! -e "$R/.claude/tickets/_orchestrator" ] && ! grep -q "caller" "$STUB/cmux.log"'
+R=$(new_repo oldcmux)
+(cd "$R" && ticket start T1 demo "Demo" >/dev/null); fill_brief "$R" T1
+reset_stubs
+echo "cmux 0.65.3 (abc)" >"$STUB/version"
+out=$(cd "$R" && ticket launch T1 2>&1); rc=$?
+check "launch: refuses cmux older than 2.0 and points to plugin 0.4.x" '[ $rc -ne 0 ] && grep -q "needs cmux 2.0 or later (found: 0.65.3). With cmux 0.x, stay on cmux-agent-workflow 0.4.x." <<<"$out" && [ ! -s "$STUB/claude.log" ]'
+out=$(cd "$R/.claude/worktrees/T1" && ticket sidebar phase 1 2>&1); rc=$?
+check "sidebar: refuses cmux older than 2.0 too" '[ $rc -ne 0 ] && grep -q "needs cmux 2.0" <<<"$out"'
+out=$(cd "$R" && ticket status 2>&1); rc=$?
+check "status (git only) works whatever the cmux version" '[ $rc -eq 0 ] && grep -q "^T1 " <<<"$out"'
 
 ## sidebar
 R=$(new_repo sidebar)
 (cd "$R" && ticket start T1 demo "Demo" >/dev/null)
 WT="$R/.claude/worktrees/T1"
 reset_stubs
-workspace_at workspace:7 "$WT"
+workspace_at ws_7 "$WT"
 (cd "$WT" && ticket sidebar status tests first)
-check "sidebar status: sets the lead's phase and the orchestrator's pill" 'grep -q "^set-status --workspace workspace:7 phase tests first$" "$STUB/cmux.log" && grep -q "^set-status lead-T1 T1 · tests first --workspace workspace:1$" "$STUB/cmux.log" && grep -qx "PHASE=tests first" "$R/.claude/tickets/T1.env"'
+check "sidebar status: sets the lead's phase and the orchestrator's pill" 'grep -q "^workspace ws_7 status set phase tests first$" "$STUB/cmux.log" && grep -q "^workspace ws_1 status set lead-T1 T1 · tests first$" "$STUB/cmux.log" && grep -qx "PHASE=tests first" "$R/.claude/tickets/T1.env"'
 (cd "$WT/" && ticket sidebar progress 0.4 implementer)
-check "sidebar progress: sets the bar, the phase and the pill with the percentage" 'grep -q "^set-progress --workspace workspace:7 0.4 --label implementer$" "$STUB/cmux.log" && grep -qx "PROGRESS=40" "$R/.claude/tickets/T1.env" && grep -q "^set-status lead-T1 T1 · implementer · 40% --workspace workspace:1$" "$STUB/cmux.log"'
+check "sidebar progress: sets the bar, the phase and the pill with the percentage" 'grep -q "^workspace ws_7 progress set 0.4 --label implementer$" "$STUB/cmux.log" && grep -qx "PROGRESS=40" "$R/.claude/tickets/T1.env" && grep -q "^workspace ws_1 status set lead-T1 T1 · implementer · 40%$" "$STUB/cmux.log"'
 for p in "1|1 gap-finder|0.1|10" "2|2 tests|0.25|25" "3|3 implementer|0.4|40" "4|4 page|0.6|60" "5|5 verifier|0.75|75" "6|6 guardian|0.9|90" "done|done|1|100"; do
   IFS='|' read -r arg name value pct <<<"$p"
   rm -f "$STUB/cmux.log"
   (cd "$WT" && ticket sidebar phase "$arg")
-  check "sidebar phase $arg: status, bar, state and pill read \"$name\" at $pct%" 'grep -qx "set-status --workspace workspace:7 phase $name" "$STUB/cmux.log" && grep -qx "set-progress --workspace workspace:7 $value --label $name" "$STUB/cmux.log" && grep -qx "PHASE=$name" "$R/.claude/tickets/T1.env" && grep -qx "PROGRESS=$pct" "$R/.claude/tickets/T1.env" && grep -qx "set-status lead-T1 T1 · $name · $pct% --workspace workspace:1" "$STUB/cmux.log"'
+  check "sidebar phase $arg: status, bar, state and pill read \"$name\" at $pct%" 'grep -qx "workspace ws_7 status set phase $name" "$STUB/cmux.log" && grep -qx "workspace ws_7 progress set $value --label $name" "$STUB/cmux.log" && grep -qx "PHASE=$name" "$R/.claude/tickets/T1.env" && grep -qx "PROGRESS=$pct" "$R/.claude/tickets/T1.env" && grep -qx "workspace ws_1 status set lead-T1 T1 · $name · $pct%" "$STUB/cmux.log"'
 done
 rm -f "$STUB/cmux.log"
 (cd "$R" && ticket sidebar --ticket T1 phase 2)
-check "sidebar --ticket ... phase: works from the main checkout" 'grep -qx "set-status --workspace workspace:7 phase 2 tests" "$STUB/cmux.log"'
+check "sidebar --ticket ... phase: works from the main checkout" 'grep -qx "workspace ws_7 status set phase 2 tests" "$STUB/cmux.log"'
 for bad in 0 7 implementer "3 x"; do
   rm -f "$STUB/cmux.log"
   out=$(cd "$WT" && ticket sidebar phase $bad 2>&1); rc=$?
-  check "sidebar phase $bad: refused with the list, nothing set" '[ $rc -ne 0 ] && grep -qE "phase must be one of: 1 \(gap-finder\).*done|phase takes one value" <<<"$out" && ! grep -q "set-" "$STUB/cmux.log" 2>/dev/null && grep -qx "PHASE=2 tests" "$R/.claude/tickets/T1.env"'
+  check "sidebar phase $bad: refused with the list, nothing set" '[ $rc -ne 0 ] && grep -qE "phase must be one of: 1 \(gap-finder\).*done|phase takes one value" <<<"$out" && ! grep -qE "status set|progress set" "$STUB/cmux.log" 2>/dev/null && grep -qx "PHASE=2 tests" "$R/.claude/tickets/T1.env"'
 done
 out=$(cd "$WT" && ticket sidebar phase 2>&1); rc=$?
 check "sidebar phase with no value: refused" '[ $rc -ne 0 ] && grep -q "phase must be one of" <<<"$out"'
 rm -f "$STUB/cmux.log"
 (cd "$WT" && ticket sidebar log --level warning "tests are red")
-check "sidebar log: logs in the lead's workspace and mirrors to the orchestrator" 'grep -q "^log --workspace workspace:7 --level warning --source lead-T1 -- tests are red$" "$STUB/cmux.log" && grep -q "^log --workspace workspace:1 --level warning --source lead-T1 -- tests are red$" "$STUB/cmux.log"'
+check "sidebar log: logs in the lead's workspace and mirrors to the orchestrator" 'grep -qx "workspace ws_7 log append --level warning --source lead-T1 -- tests are red" "$STUB/cmux.log" && grep -qx "workspace ws_1 log append --level warning --source lead-T1 -- tests are red" "$STUB/cmux.log"'
 rm -f "$STUB/cmux.log"
 (cd "$WT" && ticket sidebar log --lead-only "detail")
-check "sidebar log --lead-only: stays out of the orchestrator's row" 'grep -q "workspace:7" "$STUB/cmux.log" && ! grep -q "workspace:1 " "$STUB/cmux.log"'
+check "sidebar log --lead-only: stays out of the orchestrator's row" 'grep -q "workspace ws_7 log append" "$STUB/cmux.log" && ! grep -q "ws_1 " "$STUB/cmux.log"'
 rm -f "$STUB/cmux.log"
 (cd "$R" && ticket sidebar --ticket T1 status review)
-check "sidebar --ticket: works from the main checkout" 'grep -q "^set-status --workspace workspace:7 phase review$" "$STUB/cmux.log"'
+check "sidebar --ticket: works from the main checkout" 'grep -qx "workspace ws_7 status set phase review" "$STUB/cmux.log"'
 out=$(cd "$R" && ticket sidebar status review 2>&1)
 check "sidebar: refuses outside a worktree without --ticket" 'grep -q "not inside a ticket worktree; pass --ticket <KEY>" <<<"$out"'
 rm -f "$STUB/workspaces.json" "$STUB/cmux.log"
@@ -155,11 +179,11 @@ check "status: one line with branch, ahead, clean, not launched, no workspace" '
 echo x >"$WT/new.txt"
 git -C "$WT" add new.txt && git -C "$WT" commit -q -m "one"
 echo y >"$WT/dirty.txt"
-workspace_at workspace:7 "$WT"
+workspace_at ws_7 "$WT"
 printf 'MODE=bg\nSESSION_ID=s1\n' >>"$R/.claude/tickets/T1.env"
 agent lead-T1 s1 123 busy
 out=$(cd "$R" && ticket status)
-check "status: counts commits ahead, dirty, the lead's condition and its workspace" 'grep -Eq "^T1 +feat/T1-demo +ahead=1 +dirty +lead=ok +workspace=workspace:7$" <<<"$out"'
+check "status: counts commits ahead, dirty, the lead's condition and its workspace" 'grep -Eq "^T1 +feat/T1-demo +ahead=1 +dirty +lead=ok +workspace=ws_7$" <<<"$out"'
 rm -rf "$WT"
 out=$(cd "$R" && ticket status)
 check "status: a missing worktree" 'grep -Eq "ahead=- +no worktree" <<<"$out"'
@@ -189,24 +213,29 @@ now=$(date +%s)
 beat() { echo "$1 ${2:-PostToolUse}" >"$TS/T1.heartbeat"; } # timestamp, event
 watch() { (cd "$R" && ticket watch --once "$@" 2>&1); }
 clear_watch() { rm -f "$TS/T1.alert" "$TS/T1.gone" "$TS/T1.nudge" "$TS/T1.restarts" "$TS/T1.loop"; rm -f "$STUB"/*.log; }
+workspace_at ws_7 "$R/.claude/worktrees/T1"
 
 clear_watch; agent lead-T1 s1 123 busy; beat "$now"
 out=$(watch)
 check "watch: a busy lead with recent activity is ok and silent" '[ -z "$out" ] && [ ! -e "$TS/T1.alert" ]'
 clear_watch; agent lead-T1 s1 123 waiting running permission_prompt
 out=$(watch)
-check "watch: a lead waiting on a permission prompt is reported" 'grep -q "lead-T1 permission: waiting on a permission prompt" <<<"$out" && grep -q "^set-status lead-T1 T1 · permission --workspace workspace:1 --color #ff9500$" "$STUB/cmux.log"'
-check "watch: the alert also reaches the orchestrator as a notification and a message" 'grep -q "^notify --workspace workspace:1 --title lead-T1: permission" "$STUB/cmux.log" && grep -q "^agent message workspace:1 --from watchdog -- watchdog: lead-T1 waiting on a permission prompt$" "$STUB/cmux.log"'
+check "watch: a lead waiting on a permission prompt is reported" 'grep -q "lead-T1 permission: waiting on a permission prompt" <<<"$out" && grep -qx "workspace ws_1 status set lead-T1 T1 · permission --color #ff9500" "$STUB/cmux.log"'
+check "watch: the alert also reaches the orchestrator as a notification and a message to its terminal" 'grep -q "^notify --workspace ws_1 --title lead-T1: permission" "$STUB/cmux.log" && grep -qx "agent message term_1 --from watchdog -- watchdog: lead-T1 waiting on a permission prompt" "$STUB/cmux.log"'
+check "watch: the lead's own sidebar logs the alert" 'grep -qx "workspace ws_7 log append --level warning --source watchdog -- lead-T1: waiting on a permission prompt" "$STUB/cmux.log"'
 rm -f "$STUB"/*.log
 out=$(watch)
 check "watch: the same condition is reported once" '[ -z "$out" ] && ! grep -q notify "$STUB/cmux.log" 2>/dev/null'
 agent lead-T1 s1 123 busy; beat "$now"
 rm -f "$STUB"/*.log
 out=$(watch)
-check "watch: back to ok, it logs working again and redraws the pill from the phase" '[ ! -e "$TS/T1.alert" ] && grep -q "watchdog: working again" "$STUB/cmux.log" && grep -q "^set-status lead-T1 T1 · starting --workspace workspace:1$" "$STUB/cmux.log"'
+check "watch: back to ok, it logs working again and redraws the pill from the phase" '[ ! -e "$TS/T1.alert" ] && grep -q "watchdog: working again" "$STUB/cmux.log" && grep -qx "workspace ws_1 status set lead-T1 T1 · starting" "$STUB/cmux.log"'
 clear_watch; agent lead-T1 s1 123 idle
 out=$(watch)
 check "watch: an idle lead is reported as info, without a banner" 'grep -q "lead-T1 idle" <<<"$out" && grep -q -- "--desktop false" "$STUB/cmux.log"'
+clear_watch; agent lead-T1 s1 123 idle
+out=$(cd "$R" && env -u TICKET_ORCHESTRATOR_TERMINAL ticket watch --once 2>&1)
+check "watch: with no orchestrator terminal known, the alert still lands as notification, pill and log" 'grep -q "^notify --workspace ws_1" "$STUB/cmux.log" && grep -q "status set lead-T1 T1 · idle" "$STUB/cmux.log" && ! grep -q "^agent message" "$STUB/cmux.log"'
 clear_watch; agent lead-T1 s1 "" idle failed
 out=$(watch)
 check "watch: a failed session" 'grep -q "lead-T1 failed: the session failed" <<<"$out"'
@@ -273,25 +302,35 @@ printf 'MODE=bg\nSESSION_ID=s1\n' >>"$TS/T1.env"
 agent lead-T1 s1 "" idle
 out=$(restore T1)
 check "restore (bg): a stopped lead is resumed from its session id, with no other flags" 'grep -q "^--bg --resume s1$" "$STUB/claude.log" && grep -q "T1: resumed lead-T1 in the background (session s1)" <<<"$out"'
-check "restore (bg): its missing workspace is reopened with claude attach" 'grep -q "^workspace create --name T1 Demo .*--command claude attach lead-T1$" "$STUB/cmux.log" && grep -q "T1: reopened workspace workspace:" <<<"$out"'
+check "restore (bg): its missing workspace is reopened with claude attach" 'grep -qx "workspace create --name T1 Demo --cwd $WT --json" "$STUB/cmux.log" && grep -q "^terminal term_[0-9]* send --text claude attach lead-T1 --wait none$" "$STUB/cmux.log" && grep -q "T1: reopened workspace ws_" <<<"$out"'
+check "restore (bg): the resumed lead runs with the cmux identity of its reopened terminal" 'grep -q "^CMUX_TUI_TERMINAL_ID=term_[0-9]*$" "$STUB/bg-env"'
 reset_stubs
 agent lead-T1 s1 123 busy
-workspace_at workspace:7 "$WT"
-echo "  program_status=claude-code" >"$STUB/sidebar-state.workspace:7"
+workspace_at ws_7 "$WT"
+claude_in ws_7
 out=$(restore T1)
-check "restore: a running lead in a live workspace is left alone" 'grep -q "T1: workspace workspace:7 is running; left alone" <<<"$out" && ! grep -q -- "--resume" "$STUB/claude.log" && ! grep -q "workspace create" "$STUB/cmux.log"'
-check "restore: that workspace is put back in the Leads group and its pill redrawn" 'grep -q "^workspace-group add --group workspace_group:1 --workspace workspace:7$" "$STUB/cmux.log" && grep -q "^set-status lead-T1 T1 · starting --workspace workspace:1$" "$STUB/cmux.log"'
+check "restore: a running lead in a live workspace is left alone" 'grep -q "T1: workspace ws_7 is running; left alone" <<<"$out" && ! grep -q -- "--resume" "$STUB/claude.log" && ! grep -q "workspace create" "$STUB/cmux.log"'
+check "restore: that workspace is put back in the Leads group and its pill redrawn" 'grep -qx "workspace group grp_1 add --workspace ws_7" "$STUB/cmux.log" && grep -qx "workspace ws_1 status set lead-T1 T1 · starting" "$STUB/cmux.log"'
 reset_stubs
 agent lead-T1 s1 123 busy
-workspace_at workspace:7 "$WT"
-printf 'x\tx\tx\tprocess\n' >"$STUB/top.workspace:7"
+workspace_at ws_7 "$WT" grp_1
+claude_in ws_7
 out=$(restore T1)
-check "restore: cmux top showing a process also counts as live" 'grep -q "left alone" <<<"$out"'
+check "restore: a workspace already in the Leads group is not added again" 'grep -q "left alone" <<<"$out" && ! grep -q "group grp_1 add" "$STUB/cmux.log"'
 reset_stubs
 agent lead-T1 s1 123 busy
-workspace_at workspace:7 "$WT"
+workspace_at ws_7 "$WT"
+echo '[{"id":"term_7"}]' >"$STUB/terminals.ws_7"
+echo '{"executable":"/bin/zsh","foreground_executable":"/opt/claude/versions/2.1.349"}' >"$STUB/process.term_7"
 out=$(restore T1)
-check "restore: a workspace that shows a plain shell is closed and reopened" 'grep -q "^workspace close workspace:7 --force$" "$STUB/cmux.log" && grep -q "T1: closed workspace:7 (it showed a plain shell)" <<<"$out" && grep -q "^workspace create" "$STUB/cmux.log"'
+check "restore: a terminal whose foreground program is not the shell also counts as live" 'grep -q "left alone" <<<"$out"'
+reset_stubs
+agent lead-T1 s1 123 busy
+workspace_at ws_7 "$WT"
+echo '[{"id":"term_7"}]' >"$STUB/terminals.ws_7"
+echo '{"executable":"/bin/zsh","foreground_executable":"/bin/zsh"}' >"$STUB/process.term_7"
+out=$(restore T1)
+check "restore: a workspace that shows a plain shell is closed and reopened" 'grep -qx "workspace ws_7 close" "$STUB/cmux.log" && grep -q "T1: closed ws_7 (it showed a plain shell)" <<<"$out" && grep -q "^workspace create" "$STUB/cmux.log"'
 reset_stubs
 drop_state "$TS/T1.env" SESSION_ID
 agent lead-T1 "" "" idle
@@ -302,7 +341,7 @@ reset_stubs
 drop_state "$TS/T1.env" MODE; echo "MODE=interactive" >>"$TS/T1.env"
 agent lead-T1 s1 "" idle
 out=$(restore T1)
-check "restore (interactive): a stopped lead reopens with claude --resume in its workspace" 'grep "^workspace create" "$STUB/cmux.log" | grep -q -- "--command claude --resume s1 --model opus --effort high -n lead-T1$"'
+check "restore (interactive): a stopped lead reopens with claude --resume in its workspace" 'grep -q "^terminal term_[0-9]* send --text claude --resume s1 --model opus --effort high -n lead-T1 --wait none$" "$STUB/cmux.log"'
 reset_stubs
 agent lead-T1 s1 123 busy
 out=$(restore T1)
@@ -314,16 +353,23 @@ check "restore: a missing worktree is reported, nothing started" 'grep -q "T1: w
 mv "$T/moved-wt" "$WT"
 reset_stubs
 agent lead-T1 s1 123 busy
-workspace_at workspace:7 "$WT"
-echo "  program_status=claude-code" >"$STUB/sidebar-state.workspace:7"
+workspace_at ws_7 "$WT"
+claude_in ws_7
 out=$(restore)
-check "restore (all tickets): collapses the Leads group" 'grep -q "^workspace-group collapse workspace_group:1$" "$STUB/cmux.log" && grep -q "leads group collapsed" <<<"$out"'
+check "restore (all tickets): collapses the Leads group" 'grep -qx "workspace group grp_1 update --collapse" "$STUB/cmux.log" && grep -q "leads group collapsed" <<<"$out"'
 reset_stubs
-workspace_at workspace:7 "$WT"
-echo "  program_status=claude-code" >"$STUB/sidebar-state.workspace:7"
+workspace_at ws_7 "$WT"
+claude_in ws_7
+agent lead-T1 s1 123 busy
+(cd "$R" && env -u TICKET_ORCHESTRATOR -u TICKET_ORCHESTRATOR_TERMINAL CMUX_TUI_TERMINAL_ID=term_5 ticket restore T1 >/dev/null 2>&1)
+check "restore: run from the orchestrator's terminal, it remembers that workspace and terminal" '[ "$(cat "$TS/_orchestrator")" = ws_42 ] && [ "$(cat "$TS/_orchestrator_terminal")" = term_5 ]'
+rm -f "$TS/_orchestrator" "$TS/_orchestrator_terminal"
+reset_stubs
+workspace_at ws_7 "$WT"
+claude_in ws_7
 agent lead-T1 s1 123 busy
 out=$(cd "$R" && env -u TICKET_NO_WATCH ticket restore T1 2>&1)
-check "restore: starts ticket watch in its own workspace when it is not running" 'grep -q "^workspace create --name ticket watch .*--command .*ticket watch$" "$STUB/cmux.log" && grep -q "started ticket watch in workspace:" <<<"$out"'
+check "restore: starts ticket watch in its own workspace when it is not running" 'grep -qx "workspace create --name ticket watch --cwd $R --json" "$STUB/cmux.log" && grep -q "^terminal term_[0-9]* send --text .*ticket watch --wait none$" "$STUB/cmux.log" && grep -q "started ticket watch in ws_" <<<"$out" && grep -q "^workspace group grp_1 add --workspace ws_[0-9]*$" "$STUB/cmux.log"'
 echo $$ >"$TS/_watch.pid"
 rm -f "$STUB/cmux.log"
 (cd "$R" && env -u TICKET_NO_WATCH ticket restore T1 >/dev/null 2>&1)
@@ -354,14 +400,14 @@ git -C "$R" merge -q --no-edit feat/T1-demo
 printf 'MODE=bg\nSESSION_ID=s1\n' >>"$TS/T1.env"
 for f in heartbeat alert nudge restarts loop calls gone; do : >"$TS/T1.$f"; done
 mkdir -p "$TS/T1.requests"
-workspace_at workspace:7 "$WT"
+workspace_at ws_7 "$WT"
 agent lead-T1 s1 123 busy running "" background
 out=$(cd "$R" && ticket close T1 2>&1)
-check "close (merged): closes the workspace" 'grep -q "^workspace close workspace:7 --force$" "$STUB/cmux.log"'
+check "close (merged): closes the workspace" 'grep -qx "workspace ws_7 close" "$STUB/cmux.log"'
 check "close (merged): stops and removes the background session" 'grep -q "^stop s1$" "$STUB/claude.log" && grep -q "^rm s1$" "$STUB/claude.log"'
 check "close (merged): removes the worktree and deletes the merged branch" '[ ! -d "$WT" ] && ! git -C "$R" show-ref -q --verify refs/heads/feat/T1-demo && grep -q "deleted branch feat/T1-demo$" <<<"$out"'
 check "close (merged): removes every state file of the ticket" '[ -z "$(ls "$TS" | grep "^T1\.")" ]'
-check "close (merged): clears the lead's pill in the orchestrator's row" 'grep -q "^clear-status lead-T1 --workspace workspace:1$" "$STUB/cmux.log"'
+check "close (merged): clears the lead's pill in the orchestrator's row" 'grep -qx "workspace ws_1 status clear lead-T1" "$STUB/cmux.log"'
 
 close_repo close3
 agent lead-T1 s1 123 busy running "" interactive

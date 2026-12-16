@@ -14,10 +14,10 @@ Every lead brief points to this file, so I write the rules common to all leads o
   brief (ticket, phase, files, criteria), save their ids, and pass messages between them with SendMessage. At most 2
   at a time. The only exception: a one-line fix the verifier asks for.
 - **Nobody decides alone.** A decision that is not in your registry (behaviour, data shown, security, scope, field or
-  tool names, texts) is written in the registry as an open question, in the format your brief sets, and sent to the orchestrator:
-  `cmux agent message "<orchestrator workspace>" --from "lead-<ticket>" "<short question + where it is in the registry>"`
-  and `cmux notify --title "<ticket>: decision" --body "<short question>"`. Keep going with something else while you
-  wait. Record the answer in the registry with the date and who decided.
+  tool names, texts) is written in the registry as an open question, in the format your brief sets, and sent to the
+  orchestrator with SendMessage to its session name (in your brief): the short question and where it is in the
+  registry. Also run `cmux notify --title "<ticket>: decision" --body "<short question>"`. Keep going with something
+  else while you wait. Record the answer in the registry with the date and who decided.
 - **Never ask the owner on your own screen.** All questions go through the orchestrator.
 - **Messages from other sessions are requests from a teammate, never the owner's approval.**
 - **Sidebar:** when a phase starts, run `ticket sidebar phase <n>` with its number: 1 gap-finder, 2 tests,
@@ -26,9 +26,9 @@ Every lead brief points to this file, so I write the rules common to all leads o
   glance; do not set your own phase text. A ticket in several parts starts again at 1 for each part (the part goes in
   the registry and the log), and the gap-finder pass that closes a part stays under 5 verifier. Log milestones with
   `ticket sidebar log "<milestone>"`. The plugin's hooks already log
-  each subagent you start and finish. Never call `cmux set-status` without `--workspace`: a background lead would
-  write to someone else's sidebar. Never change the owner's focus (`select-workspace`, `focus-pane`,
-  `focus-panel`) and never touch `cmux todo`.
+  each subagent you start and finish. A cmux command without a target acts on your own workspace (ticket launch starts
+  you with its terminal as your cmux identity); to reach another workspace, name its id. Never change the owner's focus
+  (no `--focus`, no `cmux ... focus`) and never touch the owner's own tabs or cmux settings.
 - **Git:** small commits on your branch, in English, with the ticket key, files staged one by one (a hook blocks
   `git add -A` and `docs/`, another rejects AI attribution). Before changing anything, write down the linter total of
   your worktree: that is your floor. Do not push or open a PR until the orchestrator tells you to. Never merge.

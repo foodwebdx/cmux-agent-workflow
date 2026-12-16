@@ -21,18 +21,34 @@ lead=$(sed -n 's/^SESSION_ID=//p' "$state/$key.env" 2>/dev/null)
 cmux=${CMUX_BIN:-cmux}
 orch=${TICKET_ORCHESTRATOR:-}
 [ -n "$orch" ] || orch=$(cat "$state/_orchestrator" 2>/dev/null)
+orch_term=${TICKET_ORCHESTRATOR_TERMINAL:-}
+[ -n "$orch_term" ] || orch_term=$(cat "$state/_orchestrator_terminal" 2>/dev/null)
 event=$(printf '%s' "$input" | jq -r '.hook_event_name // empty')
 tool=$(printf '%s' "$input" | jq -r '.tool_name // empty')
 
 tell_orchestrator() { # title, body
+  [ -n "$orch_term" ] && { "$cmux" agent message "$orch_term" --from "lead-$key" -- "$2" >/dev/null 2>&1 || true; }
   [ -n "$orch" ] || return 0
-  "$cmux" agent message "$orch" --from "lead-$key" -- "$2" >/dev/null 2>&1 || true
   "$cmux" notify --workspace "$orch" --title "$1" --body "$(printf '%s' "$2" | head -c 180)" >/dev/null 2>&1 || true
 }
 
 pill() { # text, [color]
   [ -n "$orch" ] || return 0
-  "$cmux" set-status "lead-$key" "$key · $1" --workspace "$orch" ${2:+--color "$2"} >/dev/null 2>&1 || true
+  "$cmux" workspace "$orch" status set "lead-$key" "$key · $1" ${2:+--color "$2"} >/dev/null 2>&1 || true
+}
+
+# The lead's tab in its own workspace, marked in cmux as needing the owner while a permission request waits.
+lead_tab() {
+  "$cmux" workspace list --cwd "$root/.claude/worktrees/$key" --tree --json 2>/dev/null |
+    jq -r '[.[0].panes[]?.tabs[]?.id][0] // empty' 2>/dev/null
+}
+attention() { # request <reason> | clear
+  [ -n "${tab:-}" ] || return 0
+  if [ "$1" = request ]; then
+    "$cmux" attention request --tab "$tab" --reason "$2" >/dev/null 2>&1 || true
+  else
+    "$cmux" attention clear --tab "$tab" >/dev/null 2>&1 || true
+  fi
 }
 
 if [ "$event" = PreToolUse ] && [ "$tool" = AskUserQuestion ]; then
@@ -65,6 +81,7 @@ if [ "$event" = PermissionRequest ]; then
   # marks the request resolved when the same call shows up in PostToolUse. Either way, no request or pill is left behind.
   answered_elsewhere() {
     rm -f "$dir/$id.json" "$dir/$id.decision" "$dir/$id.resolved"
+    attention clear
     pill "working"
     tell_orchestrator "lead-$key: request $id answered" "lead-$key: permission request $id was answered on the lead's own screen. Nothing to do; do not run ticket approve for it."
     exit 0
@@ -75,6 +92,8 @@ tool: $tool
 $what
 Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
   pill "permission $id" "#ff9500"
+  tab=$(lead_tab)
+  attention request "lead-$key waits on a permission (request $id, $tool); answer through the orchestrator"
   wait=${TICKET_PERMISSION_WAIT:-590}
   waited=0
   while [ $waited -lt "$wait" ]; do
@@ -82,6 +101,7 @@ Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
       answer=$(head -n 1 "$dir/$id.decision")
       trap - TERM INT HUP
       rm -f "$dir/$id.json" "$dir/$id.decision"
+      attention clear
       pill "working"
       if [ "$answer" = yes ]; then
         jq -cn '{hookSpecificOutput: {hookEventName: "PermissionRequest", decision: {behavior: "allow"}}}'
@@ -97,6 +117,7 @@ Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
   done
   trap - TERM INT HUP
   rm -f "$dir/$id.json"
+  attention clear
   pill "permission timed out" "#ff9500"
   jq -cn '{hookSpecificOutput: {hookEventName: "PermissionRequest", decision: {behavior: "deny",
     message: "No answer from the owner within 10 minutes. Send the orchestrator your question with SendMessage and keep working on something else."}}}'

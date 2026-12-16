@@ -37,11 +37,13 @@ that needs a human approver, and in the cmux browser you never press buttons tha
 
 ## cmux (this work runs inside cmux)
 
-- Your lead runs in a cmux workspace named after the ticket; the orchestrator runs in its own workspace.
-- Message another workspace with `cmux agent message "<workspace title>" --from "<your role>" "<text>"` (delivered
-  through hooks; it wakes an idle session). Read replies with `cmux agent inbox --mark-read`.
-- Leads publish progress with `cmux set-status phase "<text>"`, `cmux set-progress <0..1> --label "<text>"` and
-  `cmux log --source <role> "<milestone>"`. When a decision is needed: `cmux notify --title "<ticket>: decision"
-  --body "<short question>"`.
-- Never change the user's focus (`select-workspace`, `focus-pane`, `focus-panel`) and never touch `cmux todo`. See the
-  cmux-workspace and cmux-cli skills.
+- Your lead runs in a cmux workspace named after the ticket; the orchestrator runs in its own workspace. cmux 2 names
+  them by id (`ws_...`, `term_...`); `cmux workspace list` shows them.
+- Report to your lead. The lead shows progress with `ticket sidebar phase <n>` and `ticket sidebar log "<milestone>"`,
+  and the plugin's hooks log each subagent that starts or finishes.
+- A cmux command without a target acts on your lead's own workspace. To reach another one, name it:
+  `cmux workspace <ws id> log append "<text>"`. `cmux agent message <term id> --from "<your role>" -- "<text>"`
+  reaches the agent in that terminal at its next turn. When a decision is needed: `cmux notify --title "<ticket>:
+  decision" --body "<short question>"`.
+- Never change the user's focus (no `--focus`, no `cmux ... focus`) and never touch the user's own tabs or settings.
+  See the cmux-workspace and cmux-cli skills.

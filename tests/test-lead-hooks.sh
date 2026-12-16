@@ -2,7 +2,7 @@
 # lead-questions.sh and lead-sidebar.sh: they act only in the ticket's lead (its session id, in its worktree);
 # questions and permission requests go to the orchestrator; heartbeat, loop detector and subagent log lines.
 . "$(dirname "$0")/lib.sh"
-export CLAUDE_PLUGIN_ROOT="$PLUGIN" TICKET_BASE=main TICKET_NO_WATCH=1 TICKET_ORCHESTRATOR=workspace:1
+export CLAUDE_PLUGIN_ROOT="$PLUGIN" TICKET_BASE=main TICKET_NO_WATCH=1 TICKET_ORCHESTRATOR=ws_1 TICKET_ORCHESTRATOR_TERMINAL=term_1
 
 R=$(new_repo repo)
 (cd "$R" && ticket start T1 demo "Demo ticket" >/dev/null && ticket start T2 other "Other ticket" >/dev/null) || { echo "ticket start failed"; exit 1; }
@@ -36,12 +36,19 @@ run_hook lead-sidebar.sh "$(hook_input PostToolUse "$LEAD" "$WT/sub/dir" "$TOOL"
 check "lead: also from a subfolder of the worktree" '[ "$(wc -l <"$TS/T1.calls")" -eq 2 ]'
 out=$(run_hook lead-questions.sh "$(hook_input PreToolUse "$LEAD" "$WT" "$ASK")")
 check "lead: AskUserQuestion is denied" '[ "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" = deny ]'
-check "lead: the question and its options reach the orchestrator" 'grep -q "agent message workspace:1 --from lead-T1" "$STUB/cmux.log" && grep -q "Which one?" "$STUB/cmux.log" && grep -q "A: first" "$STUB/cmux.log"'
-check "lead: the pill shows the question" 'grep -q "set-status lead-T1 T1 · question --workspace workspace:1" "$STUB/cmux.log"'
+check "lead: the question and its options reach the orchestrator" 'grep -q "agent message term_1 --from lead-T1" "$STUB/cmux.log" && grep -q "Which one?" "$STUB/cmux.log" && grep -q "A: first" "$STUB/cmux.log"'
+check "lead: the pill shows the question" 'grep -qx "workspace ws_1 status set lead-T1 T1 · question --color #ff9500" "$STUB/cmux.log"'
 out=$(TICKET_PERMISSION_WAIT=2 run_hook lead-questions.sh "$(hook_input PermissionRequest "$LEAD" "$WT" "$PERM")")
-check "lead: PermissionRequest reaches the orchestrator (pill + message)" 'grep -q "set-status lead-T1 T1 · permission" "$STUB/cmux.log" && grep -q "asks permission" "$STUB/cmux.log"'
+check "lead: PermissionRequest reaches the orchestrator (pill + message)" 'grep -q "workspace ws_1 status set lead-T1 T1 · permission" "$STUB/cmux.log" && grep -q "asks permission" "$STUB/cmux.log"'
 check "lead: an unanswered PermissionRequest is denied and its request removed" '[ "$(jq -r .hookSpecificOutput.decision.behavior <<<"$out")" = deny ] && [ -z "$(ls "$REQ")" ]'
 check "lead: the timeout shows on the pill" 'grep -q "permission timed out" "$STUB/cmux.log"'
+check "lead: with no lead workspace found, no attention mark is attempted" '! grep -q "^attention" "$STUB/cmux.log"'
+rm -f "$STUB/cmux.log"
+jq -n --arg d "$WT" '[{id: "ws_7", cwd: $d, panes: [{id: "pane_7", tabs: [{id: "tab_7"}]}]}]' >"$STUB/workspaces.json"
+out=$(TICKET_PERMISSION_WAIT=2 run_hook lead-questions.sh "$(hook_input PermissionRequest "$LEAD" "$WT" "$PERM")")
+check "lead: a waiting PermissionRequest marks the lead's tab as needing the owner, then clears it" 'grep -q "^attention request --tab tab_7 --reason lead-T1 waits on a permission (request [0-9]*, mcp__x__editJiraIssue); answer through the orchestrator$" "$STUB/cmux.log" && [ "$(grep -n "^attention clear --tab tab_7$" "$STUB/cmux.log" | cut -d: -f1)" -gt "$(grep -n "^attention request" "$STUB/cmux.log" | cut -d: -f1)" ]'
+check "lead: with no orchestrator terminal known, the message is skipped and the notification still goes" 'out2=$(TICKET_ORCHESTRATOR_TERMINAL= run_hook lead-questions.sh "$(hook_input PreToolUse "$LEAD" "$WT" "$ASK")"); [ "$(grep -c "^agent message" "$STUB/cmux.log")" -eq 1 ] && grep -c "^notify --workspace ws_1" "$STUB/cmux.log" | grep -qx 2'
+rm -f "$STUB/workspaces.json"
 
 start_request() { # starts a waiting PermissionRequest hook in the background; sets BG, HPID (hook pid) and RID
   ( TICKET_PERMISSION_WAIT=30 run_hook lead-questions.sh "$(hook_input PermissionRequest "$LEAD" "$WT" "$PERM")" >"$T/perm.out" ) &
@@ -82,7 +89,7 @@ post "$PERM"
 gone_within $HPID 5; wait $BG
 check "yes on screen: the same call in the lead's PostToolUse ends the hook" '! kill -0 $HPID 2>/dev/null'
 check "yes on screen: no request file left, no hook output" '[ -z "$(ls "$REQ")" ] && [ ! -s "$T/perm.out" ]'
-check "yes on screen: pill back to working, orchestrator told" 'grep -q "set-status lead-T1 T1 · working" "$STUB/cmux.log" && grep -q "answered on the lead.s own screen" "$STUB/cmux.log"'
+check "yes on screen: pill back to working, orchestrator told" 'grep -q "workspace ws_1 status set lead-T1 T1 · working" "$STUB/cmux.log" && grep -q "answered on the lead.s own screen" "$STUB/cmux.log"'
 
 # "No" or Esc on screen: Claude Code sends the hook SIGTERM (checked on 2.1.347).
 reset
@@ -90,7 +97,7 @@ start_request
 kill -TERM $HPID
 gone_within $HPID 2; wait $BG
 check "no/esc on screen: SIGTERM ends the hook within 2 s" '! kill -0 $HPID 2>/dev/null'
-check "no/esc on screen: no request file left, pill back to working" '[ -z "$(ls "$REQ")" ] && grep -q "set-status lead-T1 T1 · working" "$STUB/cmux.log"'
+check "no/esc on screen: no request file left, pill back to working" '[ -z "$(ls "$REQ")" ] && grep -q "workspace ws_1 status set lead-T1 T1 · working" "$STUB/cmux.log"'
 
 # A hook that died without cleaning up (SIGKILL): ticket pending, approve and watch drop its request.
 reset
@@ -100,7 +107,7 @@ printf '{"id":"123","pid":%s,"tool":"Bash","input":{"command":"x"}}\n' "$dead" >
 printf '{"id":"456","pid":%s,"tool":"Bash","input":{"command":"y"}}\n' "$$" >"$REQ/456.json"
 out=$(cd "$R" && ticket pending)
 check "dead hook: ticket pending drops its request and keeps the live one" '[ ! -e "$REQ/123.json" ] && [ -e "$REQ/456.json" ] && ! grep -q 123 <<<"$out" && grep -q 456 <<<"$out"'
-check "dead hook: the lead's pill goes back to its phase" 'grep -q "set-status lead-T1 T1 · starting" "$STUB/cmux.log"'
+check "dead hook: the lead's pill goes back to its phase" 'grep -q "workspace ws_1 status set lead-T1 T1 · starting" "$STUB/cmux.log"'
 printf '{"id":"789","pid":%s,"tool":"Bash","input":{"command":"x"}}\n' "$dead" >"$REQ/789.json"
 check "dead hook: ticket approve refuses it" '! (cd "$R" && ticket approve T1 789 no >/dev/null 2>&1) && [ ! -e "$REQ/789.decision" ]'
 printf '{"id":"790","pid":%s,"tool":"Bash","input":{"command":"x"}}\n' "$dead" >"$REQ/790.json"
@@ -152,11 +159,11 @@ check "heartbeat: other events are written by name" 'grep -q "^[0-9]* SessionSta
 
 ## Subagent lines in the sidebar (need the lead's workspace)
 reset
-workspace_at workspace:7 "$WT"
+workspace_at ws_7 "$WT"
 run_hook lead-sidebar.sh "$(hook_input SubagentStart "$LEAD" "$WT" '{"agent_type":"verifier"}')" >/dev/null
-check "sidebar: a subagent start is logged in the lead's workspace only" 'grep -q "^log --workspace workspace:7 --level info --source lead-T1 -- verifier started$" "$STUB/cmux.log" && ! grep -q "log --workspace workspace:1" "$STUB/cmux.log"'
+check "sidebar: a subagent start is logged in the lead's workspace only" 'grep -qx "workspace ws_7 log append --level info --source lead-T1 -- verifier started" "$STUB/cmux.log" && ! grep -q "workspace ws_1 log" "$STUB/cmux.log"'
 run_hook lead-sidebar.sh "$(hook_input SubagentStop "$LEAD" "$WT" '{"agent_type":"verifier"}')" >/dev/null
-check "sidebar: a subagent finish is logged and mirrored to the orchestrator" 'grep -q "^log --workspace workspace:7 --level success --source lead-T1 -- verifier finished$" "$STUB/cmux.log" && grep -q "^log --workspace workspace:1 --level success --source lead-T1 -- verifier finished$" "$STUB/cmux.log"'
+check "sidebar: a subagent finish is logged and mirrored to the orchestrator" 'grep -qx "workspace ws_7 log append --level success --source lead-T1 -- verifier finished" "$STUB/cmux.log" && grep -qx "workspace ws_1 log append --level success --source lead-T1 -- verifier finished" "$STUB/cmux.log"'
 run_hook lead-sidebar.sh "$(hook_input StopFailure "$LEAD" "$WT" '{"error":"server_error"}')" >/dev/null
 check "sidebar: a failure is logged as an error" 'grep -q "level error --source lead-T1 -- stopped: server_error" "$STUB/cmux.log"'
 rm -f "$STUB/workspaces.json"
