@@ -10,8 +10,12 @@ Usage:
   ticket launch  <KEY> [--interactive]    Start lead-<KEY> and open it in its own cmux workspace (refuses while the
                                           brief is unfilled). Default: a `claude --bg` session shown with `claude attach`
   ticket status                           One line per open ticket: branch, commits ahead, dirty, lead state, workspace
-  ticket sidebar status <text>            Sidebar of the ticket you are in (found from the current directory):
-  ticket sidebar progress <0..1> [label]    status pill, progress bar, or log line. Add --ticket <KEY> to name it.
+  ticket sidebar phase <1-6|done>         Sidebar of the ticket you are in (found from the current directory): the
+                                          standard phase (1 gap-finder, 2 tests, 3 implementer, 4 page, 5 verifier,
+                                          6 guardian, done) with its fixed progress, or a log line. Add --ticket <KEY>
+                                          to name it. status <text> and progress <0..1> [label] still set free text
+  ticket sidebar status <text>
+  ticket sidebar progress <0..1> [label]
   ticket sidebar log [--level <l>] [--lead-only] <text>
                                           Each call also updates the lead's pill and log in the orchestrator's sidebar
   ticket watch [--once] [--interval <s>] [--stale <min>] [--restart-after <min>] [--max-restarts <n>]
@@ -344,6 +348,24 @@ cmd_sidebar() {
   ref=$(workspace_ref "$WT")
   [ -n "$ref" ] || { echo "ticket: no cmux workspace for $key; nothing shown" >&2; return 0; }
   case $what in
+    phase)
+      local name value
+      case ${1:-} in
+        1) name="1 gap-finder" value=0.1 ;;
+        2) name="2 tests" value=0.25 ;;
+        3) name="3 implementer" value=0.4 ;;
+        4) name="4 page" value=0.6 ;;
+        5) name="5 verifier" value=0.75 ;;
+        6) name="6 guardian" value=0.9 ;;
+        done) name=done value=1 ;;
+        *) die "phase must be one of: 1 (gap-finder), 2 (tests), 3 (implementer), 4 (page), 5 (verifier), 6 (guardian), done" ;;
+      esac
+      [ $# -eq 1 ] || die "phase takes one value: 1-6 or done"
+      "$CMUX" set-status --workspace "$ref" phase "$name" >/dev/null
+      "$CMUX" set-progress --workspace "$ref" "$value" --label "$name" >/dev/null
+      set_state "$key" PHASE "$name"
+      set_state "$key" PROGRESS "$(awk -v v="$value" 'BEGIN {printf "%d", v * 100 + 0.5}')"
+      dash_phase "$key" ;;
     status)
       [ $# -ge 1 ] || { usage; exit 1; }
       "$CMUX" set-status --workspace "$ref" phase "$*" >/dev/null

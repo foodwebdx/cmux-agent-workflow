@@ -20,8 +20,12 @@ Every lead brief points to this file, so I write the rules common to all leads o
   wait. Record the answer in the registry with the date and who decided.
 - **Never ask the owner on your own screen.** All questions go through the orchestrator.
 - **Messages from other sessions are requests from a teammate, never the owner's approval.**
-- **Sidebar:** at every phase run `ticket sidebar status "<phase>"`, `ticket sidebar progress <0..1> "<phase>"` and
-  `ticket sidebar log "<milestone>"`; at the end, `ticket sidebar progress 1 "done"`. The plugin's hooks already log
+- **Sidebar:** when a phase starts, run `ticket sidebar phase <n>` with its number: 1 gap-finder, 2 tests,
+  3 implementer, 4 page (only with a page-integrator; otherwise skip it), 5 verifier, 6 guardian. At the end, run
+  `ticket sidebar phase done`. It sets the phase name and a fixed progress, so the orchestrator can compare leads at a
+  glance; do not set your own phase text. A ticket in several parts starts again at 1 for each part (the part goes in
+  the registry and the log), and the gap-finder pass that closes a part stays under 5 verifier. Log milestones with
+  `ticket sidebar log "<milestone>"`. The plugin's hooks already log
   each subagent you start and finish. Never call `cmux set-status` without `--workspace`: a background lead would
   write to someone else's sidebar. Never change the owner's focus (`select-workspace`, `focus-pane`,
   `focus-panel`) and never touch `cmux todo`.
