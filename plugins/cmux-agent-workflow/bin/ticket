@@ -33,9 +33,10 @@ Usage:
   ticket close   <KEY> [--force]          Close the workspace, stop the lead, remove the worktree, delete the branch if
                                           merged
 
-Run it from anywhere inside the repo (main checkout or a worktree).
+Run it from anywhere inside the repo (main checkout or a worktree). Needs cmux 2.0 or later.
 Environment: TICKET_LEADS_GROUP (cmux group for lead workspaces, default Leads), TICKET_BASE (origin/main), TICKET_MODEL (opus), TICKET_EFFORT (high), TICKET_ORCHESTRATOR (the
-orchestrator's cmux workspace; default: the one `ticket launch` was last run from), TICKET_AGENT_RULES (rules file
+orchestrator's cmux workspace id, ws_...; default: the one `ticket launch` or `ticket restore` was last run from),
+TICKET_ORCHESTRATOR_TERMINAL (its terminal id, term_..., for cmux agent messages; same default), TICKET_AGENT_RULES (rules file
 the agents read; default .claude/agent-rules.md, not created when the repo has its own .claude/*rules*.md), CMUX_BIN,
 CLAUDE_BIN.
 EOF
@@ -84,11 +85,20 @@ key_from_cwd() {
   esac
 }
 
-# Prints the ref of the cmux workspace whose directory is the ticket's worktree, or nothing.
+# The plugin speaks the cmux 2 CLI (workspace ids ws_..., `cmux workspace <id> status|progress|log ...`).
+# cmux 0.x had another CLI; plugin 0.4.x is the last one for it.
+check_cmux() {
+  command -v "$CMUX" >/dev/null 2>&1 || return 0
+  local v
+  v=$("$CMUX" --version 2>/dev/null | awk '{print $2; exit}')
+  [[ ${v%%.*} =~ ^[0-9]+$ ]] && [ "${v%%.*}" -ge 2 ] ||
+    die "this plugin needs cmux 2.0 or later (found: ${v:-unknown}). With cmux 0.x, stay on cmux-agent-workflow 0.4.x."
+}
+
+# Prints the id (ws_...) of the cmux workspace with a terminal in the ticket's worktree, or nothing.
 workspace_ref() {
   command -v "$CMUX" >/dev/null 2>&1 || return 0
-  "$CMUX" workspace list --json 2>/dev/null |
-    jq -r --arg d "$1" '.workspaces[]? | select(.current_directory == $d) | .ref' 2>/dev/null | head -n 1
+  "$CMUX" workspace list --cwd "$1" --json 2>/dev/null | jq -r '.[0].id // empty' 2>/dev/null
 }
 
 # Latest session named lead-<KEY>, as one JSON object, or nothing.
@@ -106,22 +116,18 @@ record_session() { # key
   return 0
 }
 
-# True when the workspace's terminal runs Claude (the lead, or `claude attach`). cmux shows a "claude-code" program
-# status for it in the sidebar; a terminal restored as a plain shell has none. `cmux top` does not always list the
-# attach client, so it is only a second signal.
-workspace_busy() { # ref
-  "$CMUX" sidebar-state --workspace "$1" 2>/dev/null | grep -q '^[[:space:]]*program_status=claude-code' && return 0
-  "$CMUX" top --workspace "$1" --processes --flat 2>/dev/null | awk -F'\t' '$4 == "process" {found=1} END {exit !found}'
-}
-
-# Stores the restore command on the workspace's terminal (shown in cmux's Resume Commands, one-click restore).
-bind_resume() { # key, ref, session id, command words...
-  local key=$1 ref=$2 sid=$3 surface
-  shift 3
-  surface=$("$CMUX" tree --workspace "$ref" 2>/dev/null | grep -oE 'surface:[0-9]+' | head -n 1)
-  [ -n "$surface" ] || return 0
-  "$CMUX" surface resume set --workspace "$ref" --surface "$surface" --cwd "$WT" --name "lead-$key" \
-    --kind claude ${sid:+--checkpoint "$sid"} --source ticket -- "$@" >/dev/null 2>&1 || true
+# True when a terminal of the workspace runs Claude (the lead, or `claude attach`): cmux reports a "claude-code"
+# program status for it, or its foreground program is not the shell. A terminal restored as a plain shell has neither.
+workspace_busy() { # ws id
+  local terms t
+  terms=$("$CMUX" terminal list --workspace "$1" --json 2>/dev/null || true)
+  jq -e '[.[]? | .extra.program_status[]? | select(.app == "claude-code")] | length > 0' <<<"${terms:-[]}" >/dev/null 2>&1 &&
+    return 0
+  for t in $(jq -r '.[]?.id' <<<"${terms:-[]}" 2>/dev/null); do
+    "$CMUX" terminal "$t" process show --json 2>/dev/null |
+      jq -e '.foreground_executable != null and .foreground_executable != .executable' >/dev/null 2>&1 && return 0
+  done
+  return 1
 }
 
 # The orchestrator's cmux workspace: TICKET_ORCHESTRATOR, or the workspace `ticket launch` was last run from.
@@ -130,19 +136,36 @@ orch_ws() {
   [ -f "$STATE_DIR/_orchestrator" ] && cat "$STATE_DIR/_orchestrator"
   return 0
 }
+# The orchestrator's own terminal (term_...), where `cmux agent message` reaches it.
+orch_term() {
+  if [ -n "${TICKET_ORCHESTRATOR_TERMINAL:-}" ]; then echo "$TICKET_ORCHESTRATOR_TERMINAL"; return; fi
+  [ -f "$STATE_DIR/_orchestrator_terminal" ] && cat "$STATE_DIR/_orchestrator_terminal"
+  return 0
+}
+# Run from the orchestrator's own cmux terminal: remember its workspace and terminal.
+remember_orchestrator() {
+  [ -n "${CMUX_TUI_TERMINAL_ID:-}" ] || return 0
+  local ws term
+  ws=$("$CMUX" workspace caller show --json 2>/dev/null | jq -r '.id // empty' 2>/dev/null)
+  term=$("$CMUX" terminal caller show --json 2>/dev/null | jq -r '.id // empty' 2>/dev/null)
+  mkdir -p "$STATE_DIR"
+  [ -z "${TICKET_ORCHESTRATOR:-}" ] && [ -n "$ws" ] && echo "$ws" >"$STATE_DIR/_orchestrator"
+  [ -z "${TICKET_ORCHESTRATOR_TERMINAL:-}" ] && [ -n "$term" ] && echo "$term" >"$STATE_DIR/_orchestrator_terminal"
+  return 0
+}
 
 # Dashboard in the orchestrator's sidebar row: one pill per lead, plus its log.
 dash_pill() { # key, text, [color]
   local orch
   orch=$(orch_ws)
   [ -n "$orch" ] || return 0
-  "$CMUX" set-status "lead-$1" "$1 · $2" --workspace "$orch" ${3:+--color "$3"} >/dev/null 2>&1 || true
+  "$CMUX" workspace "$orch" status set "lead-$1" "$1 · $2" ${3:+--color "$3"} >/dev/null 2>&1 || true
 }
 dash_log() { # key, level, text
   local orch
   orch=$(orch_ws)
   [ -n "$orch" ] || return 0
-  "$CMUX" log --workspace "$orch" --level "$2" --source "lead-$1" -- "$3" >/dev/null 2>&1 || true
+  "$CMUX" workspace "$orch" log append --level "$2" --source "lead-$1" -- "$3" >/dev/null 2>&1 || true
 }
 # The pill text for a lead's normal state: its phase and progress.
 dash_phase() { # key
@@ -152,47 +175,73 @@ dash_phase() { # key
   dash_pill "$1" "${phase:-starting}${pct:+ · $pct%}"
 }
 
-# The cmux group that holds the lead workspaces: "Leads" (TICKET_LEADS_GROUP), anchored on a workspace cmux generates,
-# so the orchestrator keeps its own normal workspace row. Created collapsed.
+# The cmux sidebar group that holds the lead workspaces: "Leads" (TICKET_LEADS_GROUP), created collapsed. The
+# orchestrator's workspace stays outside it.
 leads_group() {
   local name=${TICKET_LEADS_GROUP:-Leads} group
-  group=$("$CMUX" workspace-group list --json 2>/dev/null |
-    jq -r --arg n "$name" '[.groups[]? | select(.name == $n)][0].ref // empty')
+  group=$("$CMUX" workspace group list --json 2>/dev/null |
+    jq -r --arg n "$name" '[.[]? | select(.name == $n)][0].id // empty' 2>/dev/null)
   if [ -z "$group" ]; then
-    group=$("$CMUX" workspace-group create --name "$name" --idempotency-key "ticket-leads-$name" 2>/dev/null |
-      grep -oE 'workspace_group:[0-9]+' | head -n 1)
-    [ -n "$group" ] && "$CMUX" workspace-group collapse "$group" >/dev/null 2>&1
+    group=$("$CMUX" workspace group create --name "$name" --collapse --reuse --json 2>/dev/null |
+      jq -r '.value.id // empty' 2>/dev/null)
   fi
   echo "$group"
+}
+
+# Opens a workspace in the leads group (cmux does not focus it) with a sidebar description, and types a command into
+# its terminal when one is given; the shell stays when the command ends. Prints "<ws id> <terminal id>".
+new_workspace() { # name, folder, description, [command]
+  local out ws term group
+  out=$("$CMUX" workspace create --name "$1" --cwd "$2" --json 2>/dev/null || true)
+  [ -n "$out" ] || return 0
+  ws=$(jq -r '.value.workspace_id // empty' <<<"$out" 2>/dev/null)
+  term=$(jq -r '.value.terminal_id // empty' <<<"$out" 2>/dev/null)
+  [ -n "$ws" ] || return 0
+  "$CMUX" workspace "$ws" update --description "$3" >/dev/null 2>&1 || true
+  group=$(leads_group)
+  [ -n "$group" ] && { "$CMUX" workspace group "$group" add --workspace "$ws" >/dev/null 2>&1 || true; }
+  [ -n "${4:-}" ] && [ -n "$term" ] && type_into "$term" "$4"
+  echo "$ws $term"
+}
+type_into() { # terminal id, command
+  "$CMUX" terminal "$1" send --text "$2" --wait none >/dev/null 2>&1 || true
+}
+# The first terminal of a workspace.
+ws_terminal() { # ws id
+  "$CMUX" terminal list --workspace "$1" --json 2>/dev/null | jq -r '.[0].id // empty' 2>/dev/null
 }
 
 # Starts `ticket watch` in its own workspace (inside the leads group) unless one already runs for this repo.
 # TICKET_NO_WATCH=1 turns this off.
 ensure_watch() {
   [ "${TICKET_NO_WATCH:-0}" = 1 ] && return 0
-  local pid group created
+  local pid created
   pid=$(cat "$STATE_DIR/_watch.pid" 2>/dev/null || true)
   if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 0; fi
-  group=$(leads_group)
-  created=$("$CMUX" workspace create --name "ticket watch" --description "watchdog: reports leads that need you; restarts silent ones" \
-    --cwd "$ROOT" --focus false ${group:+--group "$group" --group-placement end} \
-    --command "$(printf %q "$SCRIPT_DIR/ticket") watch" 2>/dev/null | grep -oE 'workspace:[0-9]+' | head -n 1 || true)
-  [ -n "$created" ] && echo "  started ticket watch in $created"
+  created=$(new_workspace "ticket watch" "$ROOT" "watchdog: reports leads that need you; restarts silent ones" \
+    "$(printf %q "$SCRIPT_DIR/ticket") watch")
+  [ -n "$created" ] && echo "  started ticket watch in ${created%% *}"
   return 0
 }
 
-# Opens the ticket's workspace with the given command and the sidebar description.
-open_workspace() { # key, command
-  local summary created ref
+# Opens the ticket's workspace with the sidebar description, and the given command if any. Prints "<ws> <terminal>".
+open_workspace() { # key, [command]
+  local summary
   summary=$(sed -n 's/^Summary:[[:space:]]*//p' "$BRIEF" 2>/dev/null | head -n 1)
   [ -n "$summary" ] || summary=$TITLE
-  local group
-  group=$(leads_group)
-  created=$("$CMUX" workspace create --name "$1 $TITLE" --description "$summary" --cwd "$WT" --focus false \
-    ${group:+--group "$group" --group-placement end} --command "$2")
-  ref=$(printf '%s\n' "$created" | grep -oE 'workspace:[0-9]+' | head -n 1 || true)
-  [ -n "$ref" ] || ref=$(workspace_ref "$WT")
-  echo "$ref"
+  new_workspace "$1 $TITLE" "$WT" "$summary" "${2:-}"
+}
+
+# Runs a background lead with the cmux identity of its own workspace's terminal instead of the caller's. A lead that
+# inherited the orchestrator's ids would aim cmux commands without a target at the orchestrator's terminal, and one
+# with no ids at whatever workspace the owner is looking at (cmux issue #31224). The sockets stay.
+as_lead_terminal() { # terminal id (may be empty), command...
+  local term=$1 v args=()
+  shift
+  for v in $(env | sed -n 's/^\(CMUX_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    case $v in *SOCKET* | CMUX_TUI_CLI | CMUX_BUNDLED_CLI_PATH) ;; *) args+=(-u "$v") ;; esac
+  done
+  env ${args[@]+"${args[@]}"} ${term:+CMUX_TUI_TERMINAL_ID="$term"} "$@"
 }
 
 # The claude binary itself. cmux puts a wrapper first on PATH that adds --session-id, and with any extra flag
@@ -265,11 +314,11 @@ cmd_start() {
   echo "Next: fill docs/briefs/lead-$key.md (with its Summary line), then run: ticket launch $key"
 }
 
-sidebar() { # ref, cmux subcommand, its args
-  local ref=$1 sub=$2
-  shift 2
+sidebar() { # ws id, then `cmux workspace <id> ...` words: status set ..., progress set ..., log append ...
+  local ref=$1
+  shift
   [ -n "$ref" ] || return 0
-  "$CMUX" "$sub" --workspace "$ref" "$@" >/dev/null 2>&1 || true
+  "$CMUX" workspace "$ref" "$@" >/dev/null 2>&1 || true
 }
 
 cmd_launch() {
@@ -295,36 +344,34 @@ cmd_launch() {
   # The plugin's hooks act only in the session whose id is the ticket's SESSION_ID, so the orchestrator or anyone else
   # working in the worktree is never taken for the lead. `claude --bg` ignores --session-id: its id is recorded from
   # `claude agents` right after it starts. An interactive lead gets its id here, saved before it starts.
-  local open
+  remember_orchestrator # the orchestrator runs `ticket launch` from its own terminal
+  local term
   if [ "$mode" = bg ]; then
     command -v "$CLAUDE" >/dev/null 2>&1 || die "claude not found"
+    # The workspace comes first: the lead starts with its terminal as its cmux identity, then the terminal attaches.
+    read -r ref term <<<"$(open_workspace "$1")"
     local out
-    if ! out=$(cd "$WT" && "$CLAUDE" --bg -n "lead-$1" --model "$MODEL" --effort "$EFFORT" \
+    if ! out=$(cd "$WT" && as_lead_terminal "$term" "$CLAUDE" --bg -n "lead-$1" --model "$MODEL" --effort "$EFFORT" \
       --disallowedTools EnterWorktree -- "$prompt" 2>&1); then
+      [ -n "$ref" ] && { "$CMUX" workspace "$ref" close >/dev/null 2>&1 || true; }
       case $out in
         *"not trusted"*) die "Claude Code does not trust $WT yet. Ask the owner to open Claude there once and accept the trust prompt, then launch again." ;;
         *) die "claude --bg failed: $out" ;;
       esac
     fi
-    open="claude attach $(printf %q "lead-$1")"
+    [ -n "$term" ] && type_into "$term" "claude attach $(printf %q "lead-$1")"
+    set_state "$1" MODE bg
+    record_session "$1"
   else
     local sid
     sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
     set_state "$1" SESSION_ID "$sid"
-    open="claude --session-id $sid --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")"
+    set_state "$1" MODE interactive
+    read -r ref term <<<"$(open_workspace "$1" "claude --session-id $sid --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")")"
   fi
-  set_state "$1" MODE "$mode"
-  if [ -z "${TICKET_ORCHESTRATOR:-}" ] && [ -n "${CMUX_WORKSPACE_ID:-}" ]; then
-    echo "$CMUX_WORKSPACE_ID" >"$STATE_DIR/_orchestrator" # the orchestrator runs `ticket launch` from its own terminal
-  fi
-  ref=$(open_workspace "$1" "$open")
-  if [ "$mode" = bg ]; then
-    record_session "$1"
-    bind_resume "$1" "$ref" "$(sed -n 's/^SESSION_ID=//p' "$STATE_DIR/$1.env")" claude attach "lead-$1"
-  fi
-  sidebar "$ref" set-status phase "starting" --icon "play.fill"
-  sidebar "$ref" set-progress 0 --label "brief"
-  sidebar "$ref" log --source "lead-$1" -- "lead-$1 launched ($mode)"
+  sidebar "$ref" status set phase "starting" --icon "play.fill"
+  sidebar "$ref" progress set 0 --label "brief"
+  sidebar "$ref" log append --source "lead-$1" -- "lead-$1 launched ($mode)"
   dash_pill "$1" "starting"
   dash_log "$1" info "lead-$1 launched ($mode): $TITLE"
   echo "Launched lead-$1 ($mode) in workspace ${ref:-?}. Message it with SendMessage to lead-$1."
@@ -361,21 +408,21 @@ cmd_sidebar() {
         *) die "phase must be one of: 1 (gap-finder), 2 (tests), 3 (implementer), 4 (page), 5 (verifier), 6 (guardian), done" ;;
       esac
       [ $# -eq 1 ] || die "phase takes one value: 1-6 or done"
-      "$CMUX" set-status --workspace "$ref" phase "$name" >/dev/null
-      "$CMUX" set-progress --workspace "$ref" "$value" --label "$name" >/dev/null
+      "$CMUX" workspace "$ref" status set phase "$name" >/dev/null
+      "$CMUX" workspace "$ref" progress set "$value" --label "$name" >/dev/null
       set_state "$key" PHASE "$name"
       set_state "$key" PROGRESS "$(awk -v v="$value" 'BEGIN {printf "%d", v * 100 + 0.5}')"
       dash_phase "$key" ;;
     status)
       [ $# -ge 1 ] || { usage; exit 1; }
-      "$CMUX" set-status --workspace "$ref" phase "$*" >/dev/null
+      "$CMUX" workspace "$ref" status set phase "$*" >/dev/null
       set_state "$key" PHASE "$*"
       dash_phase "$key" ;;
     progress)
       [ $# -ge 1 ] || { usage; exit 1; }
       local value=$1; shift
-      if [ $# -gt 0 ]; then "$CMUX" set-progress --workspace "$ref" "$value" --label "$*" >/dev/null
-      else "$CMUX" set-progress --workspace "$ref" "$value" >/dev/null; fi
+      if [ $# -gt 0 ]; then "$CMUX" workspace "$ref" progress set "$value" --label "$*" >/dev/null
+      else "$CMUX" workspace "$ref" progress set "$value" >/dev/null; fi
       set_state "$key" PROGRESS "$(awk -v v="$value" 'BEGIN {printf "%d", v * 100 + 0.5}')"
       [ $# -gt 0 ] && set_state "$key" PHASE "$*"
       dash_phase "$key" ;;
@@ -389,7 +436,7 @@ cmd_sidebar() {
         esac
       done
       [ $# -ge 1 ] || { usage; exit 1; }
-      "$CMUX" log --workspace "$ref" --level "$level" --source "lead-$key" -- "$*" >/dev/null
+      "$CMUX" workspace "$ref" log append --level "$level" --source "lead-$key" -- "$*" >/dev/null
       [ $mirror -eq 1 ] && dash_log "$key" "$level" "$*"
       return 0 ;;
     *) usage; exit 1 ;;
@@ -431,20 +478,23 @@ lead_condition() { # key, stale minutes
 }
 
 alert() { # key, condition word, detail
-  local key=$1 word=$2 detail=$3 ref orch f="$STATE_DIR/$1.alert"
+  local key=$1 word=$2 detail=$3 ref orch term f="$STATE_DIR/$1.alert"
   [ -f "$f" ] && [ "$(cat "$f")" = "$word" ] && return 0
   echo "$word" >"$f"
   load_state "$key"
   ref=$(workspace_ref "$WT")
   orch=$(orch_ws)
+  term=$(orch_term)
   local level=warning banner=true color="#ff9500"
   case $word in idle|ratelimit|restarted) level=info; banner=false; color="" ;; esac
-  sidebar "$ref" log --level "$level" --source watchdog -- "lead-$key: $detail"
+  sidebar "$ref" log append --level "$level" --source watchdog -- "lead-$key: $detail"
   dash_pill "$key" "$word" "$color"
   dash_log "$key" "$level" "watchdog: $detail"
   if [ -n "$orch" ]; then
     "$CMUX" notify --workspace "$orch" --title "lead-$key: $word" --body "$detail" --desktop "$banner" >/dev/null 2>&1 || true
-    "$CMUX" agent message "$orch" --from watchdog -- "watchdog: lead-$key $detail" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$term" ]; then
+    "$CMUX" agent message "$term" --from watchdog -- "watchdog: lead-$key $detail" >/dev/null 2>&1 || true
   fi
   printf '%s lead-%s %s: %s\n' "$(date +%H:%M:%S)" "$key" "$word" "$detail"
 }
@@ -515,7 +565,7 @@ watch_once() { # stale minutes
       if [ -f "$STATE_DIR/$key.alert" ]; then
         rm -f "$STATE_DIR/$key.alert"
         load_state "$key"
-        sidebar "$(workspace_ref "$WT")" log --level success --source watchdog -- "lead-$key: working again"
+        sidebar "$(workspace_ref "$WT")" log append --level success --source watchdog -- "lead-$key: working again"
         dash_phase "$key"
         dash_log "$key" success "watchdog: working again"
       fi
@@ -562,58 +612,65 @@ group_member() { # ref
   local group
   group=$(leads_group)
   [ -n "$group" ] || return 0
-  "$CMUX" workspace-group list --json 2>/dev/null |
-    jq -e --arg g "$group" --arg r "$1" '.groups[]? | select(.ref == $g) | .member_workspace_refs | index($r)' >/dev/null ||
-    "$CMUX" workspace-group add --group "$group" --workspace "$1" >/dev/null 2>&1 || true
+  "$CMUX" workspace list --id "$1" --json 2>/dev/null | jq -e --arg g "$group" '.[0].group_id == $g' >/dev/null 2>&1 ||
+    "$CMUX" workspace group "$group" add --workspace "$1" >/dev/null 2>&1 || true
 }
 
 restore_one() { # key
-  local key=$1 sid active open ref
+  local key=$1 sid active open ref term live=0
   load_state "$key"
   [ -n "$MODE" ] || { echo "$key: not launched yet; nothing to restore"; return 0; }
   [ -d "$WT" ] || { echo "$key: worktree $WT is missing; not restoring"; return 0; }
   grep -q '^SESSION_ID=' "$STATE_DIR/$key.env" || record_session "$key"
   sid=$(sed -n 's/^SESSION_ID=//p' "$STATE_DIR/$key.env")
   active=$("$CLAUDE" agents --json 2>/dev/null | jq -r --arg n "lead-$key" '[.[]? | select(.name == $n and .pid != null)] | length')
+  active=${active:-0}
 
   if [ "$MODE" = bg ]; then
-    if [ "${active:-0}" -eq 0 ]; then
-      [ -n "$sid" ] || { echo "$key: lead-$key is not running and no session id was saved; launch it again"; return 0; }
-      # No other flags: with flags, Claude Code starts a copy under a new id instead of continuing the session.
-      (cd "$WT" && "$(real_claude)" --bg --resume "$sid") >/dev/null
-      echo "$key: resumed lead-$key in the background (session $sid)"
+    if [ "$active" -eq 0 ] && [ -z "$sid" ]; then
+      echo "$key: lead-$key is not running and no session id was saved; launch it again"; return 0
     fi
     open="claude attach $(printf %q "lead-$key")"
+  elif [ "$active" -gt 0 ]; then
+    open=""
   else
-    if [ "${active:-0}" -gt 0 ]; then
-      open=""
-    else
-      [ -n "$sid" ] || { echo "$key: lead-$key is not running and no session id was saved; launch it again"; return 0; }
-      open="claude --resume $(printf %q "$sid") --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$key")"
-    fi
+    [ -n "$sid" ] || { echo "$key: lead-$key is not running and no session id was saved; launch it again"; return 0; }
+    open="claude --resume $(printf %q "$sid") --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$key")"
   fi
 
   ref=$(workspace_ref "$WT")
+  # A background lead is shown by a `claude attach lead-<KEY>` process; an interactive one runs in the terminal.
+  # cmux re-attaches a restored view by session id (`claude attach <short id>`), ticket by name.
   if [ -n "$ref" ]; then
-    # A background lead is shown by a `claude attach lead-<KEY>` process; an interactive one runs in the terminal.
-    # cmux re-attaches a restored view by session id (`claude attach <short id>`), ticket by name.
     if { [ "$MODE" = bg ] && pgrep -f "attach (lead-$key|${sid:0:8})\$" >/dev/null 2>&1; } || workspace_busy "$ref"; then
-      echo "$key: workspace $ref is running; left alone"
-      group_member "$ref"
-      redraw_pill "$key"
-      return 0
+      live=1
     fi
   fi
-  if [ -z "$open" ]; then
+  if [ $live -eq 0 ] && [ -z "$open" ]; then
     echo "$key: lead-$key runs outside its workspace; not opening a second one"
     return 0
   fi
-  if [ -n "$ref" ]; then
-    "$CMUX" workspace close "$ref" --force >/dev/null && echo "$key: closed $ref (it showed a plain shell)"
+  if [ $live -eq 0 ]; then
+    if [ -n "$ref" ]; then
+      "$CMUX" workspace "$ref" close >/dev/null && echo "$key: closed $ref (it showed a plain shell)"
+    fi
+    read -r ref term <<<"$(open_workspace "$key")"
+  else
+    term=$(ws_terminal "$ref")
   fi
-  ref=$(open_workspace "$key" "$open")
-  if [ "$MODE" = bg ]; then bind_resume "$key" "$ref" "$sid" claude attach "lead-$key"; fi
-  sidebar "$ref" log --level warning --source ticket -- "lead-$key restored"
+  if [ "$MODE" = bg ] && [ "$active" -eq 0 ]; then
+    # No other flags: with flags, Claude Code starts a copy under a new id instead of continuing the session.
+    (cd "$WT" && as_lead_terminal "$term" "$(real_claude)" --bg --resume "$sid") >/dev/null
+    echo "$key: resumed lead-$key in the background (session $sid)"
+  fi
+  if [ $live -eq 1 ]; then
+    echo "$key: workspace $ref is running; left alone"
+    group_member "$ref"
+    redraw_pill "$key"
+    return 0
+  fi
+  [ -n "$term" ] && type_into "$term" "$open"
+  sidebar "$ref" log append --level warning --source ticket -- "lead-$key restored"
   redraw_pill "$key"
   dash_log "$key" warning "lead-$key restored"
   echo "$key: reopened workspace ${ref:-?}"
@@ -621,6 +678,7 @@ restore_one() { # key
 
 cmd_restore() {
   local key
+  remember_orchestrator # the orchestrator runs `ticket restore` from its own terminal when it starts
   if [ $# -gt 0 ]; then
     for key in "$@"; do restore_one "$key"; done
     ensure_watch
@@ -633,10 +691,10 @@ cmd_restore() {
     restore_one "$(basename "$f" .env)"
   done
   ensure_watch
-  # cmux reopens groups expanded; the leads group lives collapsed.
+  # The leads group lives collapsed.
   local group
   group=$(leads_group)
-  [ -n "$group" ] && "$CMUX" workspace-group collapse "$group" >/dev/null 2>&1 && echo "leads group collapsed"
+  [ -n "$group" ] && "$CMUX" workspace group "$group" update --collapse >/dev/null 2>&1 && echo "leads group collapsed"
   return 0
 }
 
@@ -732,7 +790,7 @@ cmd_close() {
   local ref id
   ref=$(workspace_ref "$WT")
   if [ -n "$ref" ]; then
-    "$CMUX" workspace close "$ref" --force >/dev/null && echo "  closed workspace $ref"
+    "$CMUX" workspace "$ref" close >/dev/null && echo "  closed workspace $ref"
   fi
   if command -v "$CLAUDE" >/dev/null 2>&1; then
     for id in $("$CLAUDE" agents --json --all 2>/dev/null | jq -r --arg n "lead-$1" '.[]? | select(.name == $n and .kind == "background") | .id'); do
@@ -751,7 +809,7 @@ cmd_close() {
   local orch
   orch=$(orch_ws)
   if [ -n "$orch" ]; then
-    "$CMUX" clear-status "lead-$1" --workspace "$orch" >/dev/null 2>&1 || true
+    "$CMUX" workspace "$orch" status clear "lead-$1" >/dev/null 2>&1 || true
     dash_log "$1" success "ticket $1 closed"
   fi
   rm -f "$STATE_DIR/$1.env" "$STATE_DIR/$1.heartbeat" "$STATE_DIR/$1.alert" "$STATE_DIR/$1.gone" \
@@ -763,6 +821,7 @@ cmd_close() {
 
 sub=${1:-}
 [ $# -gt 0 ] && shift
+case $sub in launch | sidebar | watch | restore | close) check_cmux ;; esac
 case $sub in
   start) cmd_start "$@" ;;
   launch) cmd_launch "$@" ;;

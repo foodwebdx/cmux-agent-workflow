@@ -21,8 +21,11 @@ export GIT_CONFIG_NOSYSTEM=1 HOME="$T/home"
 mkdir -p "$HOME"
 
 # Stubs. Every call is appended to $STUB/<name>.log. Outputs come from files the tests write in $STUB:
-#   cmux:   workspaces.json (workspace list), groups.json (workspace-group list), sidebar-state.<ref>, top.<ref>
-#   claude: agents.json (claude agents), bg-fail (text printed by a failing `claude --bg`)
+#   cmux:   version (cmux --version), workspaces.json (workspace list: [{id, cwd, group_id}], filtered by --cwd and
+#           --id), groups.json (workspace group list), terminals.<ws> (terminal list --workspace <ws>),
+#           process.<term> (terminal <term> process show), caller-ws (workspace caller show; caller needs
+#           CMUX_TUI_TERMINAL_ID, as in a cmux terminal)
+#   claude: agents.json (claude agents), bg-fail (text printed by a failing `claude --bg`), bg-env (env of `claude --bg`)
 #   gh:     gh-merged (count printed by `gh pr list`)
 STUB="$T/stub"
 mkdir -p "$STUB" "$T/bin"
@@ -30,18 +33,29 @@ export STUB CMUX_BIN="$T/bin/cmux" CLAUDE_BIN="$T/bin/claude" PATH="$T/bin:$PLUG
 
 cat >"$T/bin/cmux" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$STUB/cmux.log"
-case "$1 ${2:-}" in
-  "workspace list") cat "$STUB/workspaces.json" 2>/dev/null || echo '{"workspaces":[]}' ;;
-  "workspace create")
+[ "${1:-}" = --version ] || printf '%s\n' "$*" >>"$STUB/cmux.log" # the version check is not part of what tests read
+opt() { # value of option $1 among the remaining words
+  local want=$1 prev=""
+  shift
+  for a in "$@"; do [ "$prev" = "$want" ] && { echo "$a"; return; }; prev=$a; done
+}
+case "$1 ${2:-} ${3:-}" in
+  "--version  ") cat "$STUB/version" 2>/dev/null || echo "cmux 2.0.0 (stub)" ;;
+  "workspace list "*)
+    cwd=$(opt --cwd "$@") id=$(opt --id "$@")
+    jq --arg c "$cwd" --arg i "$id" '[.[] | select(($c == "" or .cwd == $c or (.cwd | startswith($c + "/")))
+      and ($i == "" or .id == $i))]' "$STUB/workspaces.json" 2>/dev/null || echo '[]' ;;
+  "workspace create "*)
     n=$(($(cat "$STUB/ws.counter" 2>/dev/null || echo 100) + 1)); echo $n >"$STUB/ws.counter"
-    echo "OK workspace:$n" ;;
-  "workspace-group list") cat "$STUB/groups.json" 2>/dev/null ||
-    echo '{"groups":[{"name":"Leads","ref":"workspace_group:1","member_workspace_refs":[]}]}' ;;
-  "workspace-group create") echo "OK workspace_group:2" ;;
-  "sidebar-state --workspace") cat "$STUB/sidebar-state.$3" 2>/dev/null ;;
-  "top --workspace") cat "$STUB/top.$3" 2>/dev/null ;;
-  "tree --workspace") echo "pane:1 surface:5" ;;
+    echo "{\"value\":{\"workspace_id\":\"ws_$n\",\"terminal_id\":\"term_$n\",\"tab_id\":\"tab_$n\"}}" ;;
+  "workspace caller show"|"terminal caller show")
+    [ -n "${CMUX_TUI_TERMINAL_ID:-}" ] || { echo '{"code":"caller.unknown"}' >&2; exit 1; }
+    if [ "$1" = workspace ]; then echo "{\"id\":\"$(cat "$STUB/caller-ws" 2>/dev/null || echo ws_42)\"}"
+    else echo "{\"id\":\"$CMUX_TUI_TERMINAL_ID\"}"; fi ;;
+  "workspace group list") cat "$STUB/groups.json" 2>/dev/null || echo '[{"id":"grp_1","name":"Leads","collapsed":true}]' ;;
+  "workspace group create") echo '{"value":{"id":"grp_2","name":"Leads","collapsed":true}}' ;;
+  "terminal list "*) cat "$STUB/terminals.$(opt --workspace "$@")" 2>/dev/null || echo '[]' ;;
+  "terminal "*" process") cat "$STUB/process.$2" 2>/dev/null || echo '{}' ;;
 esac
 exit 0
 EOF
@@ -57,6 +71,7 @@ case ${1:-} in
   rm) exit 0 ;;
 esac
 if [ "${1:-}" = --bg ]; then
+  env | grep '^CMUX_' >"$STUB/bg-env" || true
   [ -f "$STUB/bg-fail" ] && { cat "$STUB/bg-fail"; exit 1; }
   name="" resume=""
   prev=""
@@ -93,7 +108,10 @@ if ! command -v shasum >/dev/null 2>&1; then
   printf '#!/usr/bin/env bash\nexec sha1sum "$@"\n' >"$T/bin/shasum"; chmod +x "$T/bin/shasum"
 fi
 
-reset_stubs() { rm -f "$STUB"/*.log "$STUB"/*.json "$STUB"/sidebar-state.* "$STUB"/top.* "$STUB/bg-fail" "$STUB/gh-merged"; }
+reset_stubs() {
+  rm -f "$STUB"/*.log "$STUB"/*.json "$STUB"/terminals.* "$STUB"/process.* "$STUB/bg-fail" "$STUB/bg-env" "$STUB/gh-merged" \
+    "$STUB/version" "$STUB/caller-ws" "$STUB/ws.counter"
+}
 
 # A scratch repo with an empty first commit on main and the ticket folders ignored. Prints its path.
 new_repo() { # name
@@ -110,9 +128,16 @@ fill_brief() { # repo, key
   printf '# Lead brief: %s\n\nSummary: lead-%s: test ticket\n' "$2" "$2" >"$1/docs/briefs/lead-$2.md"
 }
 
-# One workspace whose directory is the given folder, as `cmux workspace list --json` prints it.
-workspace_at() { # ref, directory
-  jq -n --arg r "$1" --arg d "$2" '{workspaces: [{ref: $r, current_directory: $d}]}' >"$STUB/workspaces.json"
+# One workspace with a terminal in the given folder, as `cmux workspace list --json` prints it (cwd is the stub's
+# own field: the real list filters with --cwd).
+workspace_at() { # id, directory, [group id]
+  jq -n --arg r "$1" --arg d "$2" --arg g "${3:-}" '[{id: $r, cwd: $d, group_id: (if $g == "" then null else $g end)}]' \
+    >"$STUB/workspaces.json"
+}
+
+# The terminal of workspace <id> runs Claude: cmux reports a claude-code program status for it.
+claude_in() { # ws id
+  echo '[{"id":"term_7","extra":{"program_status":[{"app":"claude-code","state":"idle"}]}}]' >"$STUB/terminals.$1"
 }
 
 # One session in `claude agents --json`.
