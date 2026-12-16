@@ -37,11 +37,16 @@ check "lead: also from a subfolder of the worktree" '[ "$(wc -l <"$TS/T1.calls")
 out=$(run_hook lead-questions.sh "$(hook_input PreToolUse "$LEAD" "$WT" "$ASK")")
 check "lead: AskUserQuestion is denied" '[ "$(jq -r .hookSpecificOutput.permissionDecision <<<"$out")" = deny ]'
 check "lead: the question and its options reach the orchestrator" 'grep -q "agent message term_1 --from lead-T1" "$STUB/cmux.log" && grep -q "Which one?" "$STUB/cmux.log" && grep -q "A: first" "$STUB/cmux.log"'
-check "lead: the pill shows the question" 'grep -qx "workspace ws_1 status set lead-T1 T1 · question --color #ff9500" "$STUB/cmux.log"'
+check "lead: the pill shows the question" 'grep -qx "status set lead-T1 T1 · question --target ws_1 --state waiting --keep" "$STUB/cmux.log"'
 out=$(TICKET_PERMISSION_WAIT=2 run_hook lead-questions.sh "$(hook_input PermissionRequest "$LEAD" "$WT" "$PERM")")
-check "lead: PermissionRequest reaches the orchestrator (pill + message)" 'grep -q "workspace ws_1 status set lead-T1 T1 · permission" "$STUB/cmux.log" && grep -q "asks permission" "$STUB/cmux.log"'
+check "lead: PermissionRequest reaches the orchestrator (pill + message)" 'grep -q "^status set lead-T1 T1 · permission [0-9]* --target ws_1 --state waiting --keep$" "$STUB/cmux.log" && grep -q "asks permission" "$STUB/cmux.log"'
 check "lead: an unanswered PermissionRequest is denied and its request removed" '[ "$(jq -r .hookSpecificOutput.decision.behavior <<<"$out")" = deny ] && [ -z "$(ls "$REQ")" ]'
 check "lead: the timeout shows on the pill" 'grep -q "permission timed out" "$STUB/cmux.log"'
+check "lead: a timed-out request turns the pill to error and keeps it" 'grep -qx "status set lead-T1 T1 · permission timed out --target ws_1 --state error --keep" "$STUB/cmux.log"'
+echo "LEAD_PID=4242" >>"$TS/T1.env"; rm -f "$STUB/cmux.log"
+run_hook lead-questions.sh "$(hook_input PreToolUse "$LEAD" "$WT" "$ASK")" >/dev/null
+check "lead: with LEAD_PID saved, the question pill is tied to the lead's pid" 'grep -qx "status set lead-T1 T1 · question --target ws_1 --state waiting --pid 4242" "$STUB/cmux.log"'
+drop_state "$TS/T1.env" LEAD_PID
 check "lead: with no lead workspace found, no attention mark is attempted" '! grep -q "^attention" "$STUB/cmux.log"'
 rm -f "$STUB/cmux.log"
 jq -n --arg d "$WT" '[{id: "ws_7", cwd: $d, panes: [{id: "pane_7", tabs: [{id: "tab_7"}]}]}]' >"$STUB/workspaces.json"
@@ -89,7 +94,7 @@ post "$PERM"
 gone_within $HPID 5; wait $BG
 check "yes on screen: the same call in the lead's PostToolUse ends the hook" '! kill -0 $HPID 2>/dev/null'
 check "yes on screen: no request file left, no hook output" '[ -z "$(ls "$REQ")" ] && [ ! -s "$T/perm.out" ]'
-check "yes on screen: pill back to working, orchestrator told" 'grep -q "workspace ws_1 status set lead-T1 T1 · working" "$STUB/cmux.log" && grep -q "answered on the lead.s own screen" "$STUB/cmux.log"'
+check "yes on screen: pill back to working, orchestrator told" 'grep -q "^status set lead-T1 T1 · working --target ws_1 --state busy" "$STUB/cmux.log" && grep -q "answered on the lead.s own screen" "$STUB/cmux.log"'
 
 # "No" or Esc on screen: Claude Code sends the hook SIGTERM (checked on 2.1.347).
 reset
@@ -97,7 +102,7 @@ start_request
 kill -TERM $HPID
 gone_within $HPID 2; wait $BG
 check "no/esc on screen: SIGTERM ends the hook within 2 s" '! kill -0 $HPID 2>/dev/null'
-check "no/esc on screen: no request file left, pill back to working" '[ -z "$(ls "$REQ")" ] && grep -q "workspace ws_1 status set lead-T1 T1 · working" "$STUB/cmux.log"'
+check "no/esc on screen: no request file left, pill back to working" '[ -z "$(ls "$REQ")" ] && grep -q "^status set lead-T1 T1 · working --target ws_1 --state busy" "$STUB/cmux.log"'
 
 # A hook that died without cleaning up (SIGKILL): ticket pending, approve and watch drop its request.
 reset
@@ -107,7 +112,7 @@ printf '{"id":"123","pid":%s,"tool":"Bash","input":{"command":"x"}}\n' "$dead" >
 printf '{"id":"456","pid":%s,"tool":"Bash","input":{"command":"y"}}\n' "$$" >"$REQ/456.json"
 out=$(cd "$R" && ticket pending)
 check "dead hook: ticket pending drops its request and keeps the live one" '[ ! -e "$REQ/123.json" ] && [ -e "$REQ/456.json" ] && ! grep -q 123 <<<"$out" && grep -q 456 <<<"$out"'
-check "dead hook: the lead's pill goes back to its phase" 'grep -q "workspace ws_1 status set lead-T1 T1 · starting" "$STUB/cmux.log"'
+check "dead hook: the lead's pill goes back to its phase" 'grep -q "^status set lead-T1 T1 · starting --target ws_1 --state busy" "$STUB/cmux.log"'
 printf '{"id":"789","pid":%s,"tool":"Bash","input":{"command":"x"}}\n' "$dead" >"$REQ/789.json"
 check "dead hook: ticket approve refuses it" '! (cd "$R" && ticket approve T1 789 no >/dev/null 2>&1) && [ ! -e "$REQ/789.decision" ]'
 printf '{"id":"790","pid":%s,"tool":"Bash","input":{"command":"x"}}\n' "$dead" >"$REQ/790.json"

@@ -32,9 +32,16 @@ tell_orchestrator() { # title, body
   "$cmux" notify --workspace "$orch" --title "$1" --body "$(printf '%s' "$2" | head -c 180)" >/dev/null 2>&1 || true
 }
 
-pill() { # text, [color]
+# The lead's pill in the orchestrator's row. Its cmux state sets the colour; while the lead is alive it is tied to the
+# lead's pid (LEAD_PID, saved by ticket), so it goes if the lead dies.
+pill() { # text, state
   [ -n "$orch" ] || return 0
-  "$cmux" workspace "$orch" status set "lead-$key" "$key · $1" ${2:+--color "$2"} >/dev/null 2>&1 || true
+  local pid life
+  pid=$(sed -n 's/^LEAD_PID=//p' "$state/$key.env" 2>/dev/null)
+  [ "$2" = error ] && pid=""
+  if [ -n "$pid" ]; then life="--pid $pid"; else life="--keep"; fi
+  # shellcheck disable=SC2086 # life is two words on purpose
+  "$cmux" status set "lead-$key" "$key · $1" --target "$orch" --state "$2" $life >/dev/null 2>&1 || true
 }
 
 # The lead's tab in its own workspace, marked in cmux as needing the owner while a permission request waits.
@@ -60,7 +67,7 @@ if [ "$event" = PreToolUse ] && [ "$tool" = AskUserQuestion ]; then
   tell_orchestrator "lead-$key has a question" "lead-$key asks the owner (it tried AskUserQuestion):
 $questions
 Answer lead-$key with SendMessage."
-  pill "question" "#ff9500"
+  pill "question" waiting
   jq -cn '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
     permissionDecisionReason: "The owner only talks to the orchestrator. Your questions were forwarded to it; it will answer you with SendMessage. Do not ask again here. Keep working on whatever does not depend on the answer."}}'
   exit 0
@@ -82,7 +89,7 @@ if [ "$event" = PermissionRequest ]; then
   answered_elsewhere() {
     rm -f "$dir/$id.json" "$dir/$id.decision" "$dir/$id.resolved"
     attention clear
-    pill "working"
+    pill "working" busy
     tell_orchestrator "lead-$key: request $id answered" "lead-$key: permission request $id was answered on the lead's own screen. Nothing to do; do not run ticket approve for it."
     exit 0
   }
@@ -91,7 +98,7 @@ if [ "$event" = PermissionRequest ]; then
 tool: $tool
 $what
 Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
-  pill "permission $id" "#ff9500"
+  pill "permission $id" waiting
   tab=$(lead_tab)
   attention request "lead-$key waits on a permission (request $id, $tool); answer through the orchestrator"
   wait=${TICKET_PERMISSION_WAIT:-590}
@@ -102,7 +109,7 @@ Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
       trap - TERM INT HUP
       rm -f "$dir/$id.json" "$dir/$id.decision"
       attention clear
-      pill "working"
+      pill "working" busy
       if [ "$answer" = yes ]; then
         jq -cn '{hookSpecificOutput: {hookEventName: "PermissionRequest", decision: {behavior: "allow"}}}'
       else
@@ -118,7 +125,7 @@ Ask the owner. Then run: ticket approve $key $id yes   (or: no)"
   trap - TERM INT HUP
   rm -f "$dir/$id.json"
   attention clear
-  pill "permission timed out" "#ff9500"
+  pill "permission timed out" error
   jq -cn '{hookSpecificOutput: {hookEventName: "PermissionRequest", decision: {behavior: "deny",
     message: "No answer from the owner within 10 minutes. Send the orchestrator your question with SendMessage and keep working on something else."}}}'
   exit 0
