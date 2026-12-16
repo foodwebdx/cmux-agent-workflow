@@ -7,13 +7,13 @@ Three parties talk: me, the orchestrator and the leads. Subagents talk only to t
 | From, to | How |
 |---|---|
 | Me to orchestrator | I type in its workspace, or from my phone |
-| Orchestrator to lead | `SendMessage` to the lead's session name (Claude Code), or `cmux agent message "<workspace title>" --from orchestrator "<text>"` |
-| Lead to orchestrator | `SendMessage` to the orchestrator's session name, or `cmux agent message "<orchestrator workspace>" --from lead-<ticket> "<text>"`, plus `cmux notify` when it needs a decision |
-| Orchestrator looks at a lead | `cmux read-screen --workspace "<title>" --lines 60`, and Claude Code's `ListAgents` to see which sessions exist and whether each is idle or busy |
+| Orchestrator to lead | `SendMessage` to the lead's session name (Claude Code). A background lead does not run in a cmux terminal, so this is the way to reach it |
+| Lead to orchestrator | `SendMessage` to the orchestrator's session name, plus `cmux notify` when it needs a decision. The plugin's hooks also send its questions and permission requests with `cmux agent message` to the orchestrator's terminal |
+| Orchestrator looks at a lead | `cmux terminal <terminal id> screen read --lines 60`, and Claude Code's `ListAgents` to see which sessions exist and whether each is idle or busy |
 | Lead to subagent | The Agent tool, with a written brief. The lead saves each subagent's id and uses `SendMessage` to pass results between them, for example a failing test from the test-author to the implementer |
-| Lead to everyone | `cmux set-status phase "<text>"`, `cmux set-progress 0.6 --label "<text>"`, `cmux log --source lead-<ticket> "<milestone>"`. These show in the sidebar. |
+| Lead to everyone | `ticket sidebar phase <n>` and `ticket sidebar log "<milestone>"`. They show in the lead's sidebar row and as the lead's pill and log in the orchestrator's row. |
 
-cmux delivers `cmux agent message` through the receiving agent's hooks. Nothing is typed into its terminal, so the message cannot land in a half-typed prompt, and an idle Claude Code session wakes up to read it. A session can list its messages with `cmux agent inbox --mark-read`.
+cmux delivers `cmux agent message` through the receiving agent's hooks. Nothing is typed into its terminal, so the message cannot land in a half-typed prompt. It arrives at the agent's next turn: a busy session reads it at its next tool call, an idle one when someone next writes to it. `cmux agent inbox <terminal id>` lists the messages and whether each was delivered.
 
 ## Rules for messages
 
@@ -22,7 +22,7 @@ cmux delivers `cmux agent message` through the receiving agent's hooks. Nothing 
 - Decisions get numbers (D12) and point to the registry, so nobody has to copy long context between sessions.
 - A lead reports the end of a ticket with one fixed message, "done <ticket>", so the orchestrator can tell it apart from progress updates.
 - How questions are worded and answered is up to each person. Set your format in the lead brief template and keep it the same for every lead.
-- Nobody changes my focus. No `select-workspace`, `focus-pane` or `focus-panel` from any agent, and no one touches my `cmux todo` list.
+- Nobody changes my focus. No `--focus` and no `cmux ... focus` from any agent, and no one touches my own tabs or cmux settings.
 
 ## Examples
 
@@ -59,7 +59,8 @@ T2 is done and verified: I ran git log and the tests on the branch, and the test
 When a lead has been quiet for a while, the orchestrator reads its screen before sending anything:
 
 ```bash
-cmux read-screen --workspace "T2 new column" --lines 40
+cmux workspace list --name "T2 new column" --tree --json   # the terminal id
+cmux terminal <terminal id> screen read --lines 40
 ```
 
 Often the lead is just waiting on a permission prompt or running a long suite. In that case a message adds nothing, so the orchestrator tells me what it saw and waits.

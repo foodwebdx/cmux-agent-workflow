@@ -18,7 +18,7 @@ The cmux team publishes skills that teach an agent to use the cmux CLI without g
 | Skill | What it covers |
 |---|---|
 | cmux-workspace | Acting inside the caller's own workspace: helper panes on the right, sidebar status, progress and log, and the rule to never change my focus unless I ask |
-| cmux-cli | The CLI as a whole: discovery with `cmux --help`, workspaces, panes, surfaces, `read-screen`, `send`, notifications, settings |
+| cmux-cli | The CLI as a whole: discovery with `cmux --help`, workspaces, panes, surfaces, `read-screen`, `send`, notifications, settings. Written for cmux 0.x; on cmux 2, `cmux skill show` prints the current agent guide |
 | cmux-browser | The built-in browser: open, navigate, snapshot, screenshot, cookies, console. My verifiers use it read-only. |
 | cmux-artifact | Evidence pages: collect real command output, screenshots and timings into a durable HTML page and open it in a helper pane |
 | cmux-ref | Reading pasted workspace, pane and surface refs so the agent targets exactly that one |

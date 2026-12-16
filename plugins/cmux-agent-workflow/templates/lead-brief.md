@@ -65,8 +65,8 @@ recommendation, a deadline, a link to the registry entry. Write it here so every
   `docs/`. Linter floor = the current total on your branch; do not go over it.
 - Sidebar: when a phase starts, run `ticket sidebar phase` with its number: 1 gap-finder, 2 tests, 3 implementer,
   4 page (skip it without a page-integrator), 5 verifier, 6 guardian. At the end, `ticket sidebar phase done`. Log
-  milestones with `ticket sidebar log "..."`. Both find your workspace from your worktree; plain `cmux set-status`
-  may land in another workspace when you run in the background. Never change the user's focus.
+  milestones with `ticket sidebar log "..."`. Both find your workspace from your worktree. Never change the user's
+  focus.
 - No push, no PR, no publish, no release. The orchestrator does those with the owner's OK.
 
 ## Done means
