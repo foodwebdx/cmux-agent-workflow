@@ -108,11 +108,26 @@ lead_session() {
     jq -c --arg n "lead-$1" '[.[]? | select(.name == $n)] | sort_by(.startedAt) | last // empty' 2>/dev/null
 }
 
-# Saves the lead's Claude session id in the ticket state, so the lead can be resumed later.
+# Saves the lead's Claude session id in the ticket state, so the lead can be resumed later, and its process id, which
+# the lead's pill is tied to.
 record_session() { # key
-  local sid
-  sid=$(lead_session "$1" | jq -r '.sessionId // empty' 2>/dev/null || true)
+  local session sid
+  session=$(lead_session "$1")
+  sid=$(jq -r '.sessionId // empty' <<<"${session:-null}" 2>/dev/null || true)
   [ -n "$sid" ] && set_state "$1" SESSION_ID "$sid"
+  save_pid "$1" "$(jq -r '.pid // empty' <<<"${session:-null}" 2>/dev/null || true)"
+  return 0
+}
+
+# Stores the lead's pid as LEAD_PID (removed when it has none). Succeeds when the value changed.
+save_pid() { # key, pid
+  local f="$STATE_DIR/$1.env" old
+  old=$(sed -n 's/^LEAD_PID=//p' "$f" 2>/dev/null)
+  [ "$old" = "$2" ] && return 1
+  if [ -n "$2" ]; then set_state "$1" LEAD_PID "$2"; else
+    grep -v '^LEAD_PID=' "$f" >"$f.tmp" || true
+    mv "$f.tmp" "$f"
+  fi
   return 0
 }
 
@@ -154,12 +169,37 @@ remember_orchestrator() {
   return 0
 }
 
-# Dashboard in the orchestrator's sidebar row: one pill per lead, plus its log.
-dash_pill() { # key, text, [color]
-  local orch
-  orch=$(orch_ws)
-  [ -n "$orch" ] || return 0
-  "$CMUX" workspace "$orch" status set "lead-$1" "$1 · $2" ${3:+--color "$3"} >/dev/null 2>&1 || true
+# Dashboard in the orchestrator's sidebar row: one pill per lead, plus its log. The pill's cmux state sets its colour:
+# busy (working), waiting (on the owner or a nudge), info (idle), error, success (done). While the lead is alive
+# (busy, waiting, info) the pill is tied to its pid, so cmux drops it if the lead dies and `ticket watch` draws it again
+# for the new process. error and success stay until cleared, and so does any pill when the pid is unknown.
+dash_pill() { # key, text, state
+  set_status "$(orch_ws)" "lead-$1" "$1 · $2" "$3" "$1"
+}
+# The phase line on the lead's own row, in the same colour as its pill.
+lead_row() { # key, ws id, state
+  local phase
+  phase=$(sed -n 's/^PHASE=//p' "$STATE_DIR/$1.env" 2>/dev/null)
+  set_status "$2" phase "${phase:-starting}" "$3" "$1"
+}
+set_status() { # ws id, entry key, text, state, ticket key
+  local pid life
+  [ -n "$1" ] || return 0
+  pid=$(sed -n 's/^LEAD_PID=//p' "$STATE_DIR/$5.env" 2>/dev/null)
+  case $4 in busy | waiting | info) ;; *) pid="" ;; esac
+  if [ -n "$pid" ]; then life="--pid $pid"; else life="--keep"; fi
+  # shellcheck disable=SC2086 # life is two words on purpose
+  "$CMUX" status set "$2" "$3" --target "$1" --state "$4" $life >/dev/null 2>&1 || true
+}
+# The pill's state for a condition word.
+pill_state() { # word
+  case $1 in
+    idle) echo info ;;
+    permission* | question | silent | ratelimit) echo waiting ;;
+    failed | gone | stuck | loop | "permission timed out") echo error ;;
+    done) echo success ;;
+    *) echo busy ;;
+  esac
 }
 dash_log() { # key, level, text
   local orch
@@ -172,7 +212,7 @@ dash_phase() { # key
   local f="$STATE_DIR/$1.env" phase pct
   phase=$(sed -n 's/^PHASE=//p' "$f")
   pct=$(sed -n 's/^PROGRESS=//p' "$f")
-  dash_pill "$1" "${phase:-starting}${pct:+ · $pct%}"
+  dash_pill "$1" "${phase:-starting}${pct:+ · $pct%}" "$(pill_state "${phase:-starting}")"
 }
 
 # The cmux sidebar group that holds the lead workspaces: "Leads" (TICKET_LEADS_GROUP), created collapsed. The
@@ -369,10 +409,10 @@ cmd_launch() {
     set_state "$1" MODE interactive
     read -r ref term <<<"$(open_workspace "$1" "claude --session-id $sid --model $(printf %q "$MODEL") --effort $(printf %q "$EFFORT") -n $(printf %q "lead-$1") $(printf %q "$prompt")")"
   fi
-  sidebar "$ref" status set phase "starting" --icon "play.fill"
+  set_status "$ref" phase starting busy "$1"
   sidebar "$ref" progress set 0 --label "brief"
   sidebar "$ref" log append --source "lead-$1" -- "lead-$1 launched ($mode)"
-  dash_pill "$1" "starting"
+  dash_pill "$1" "starting" busy
   dash_log "$1" info "lead-$1 launched ($mode): $TITLE"
   echo "Launched lead-$1 ($mode) in workspace ${ref:-?}. Message it with SendMessage to lead-$1."
   ensure_watch
@@ -408,15 +448,15 @@ cmd_sidebar() {
         *) die "phase must be one of: 1 (gap-finder), 2 (tests), 3 (implementer), 4 (page), 5 (verifier), 6 (guardian), done" ;;
       esac
       [ $# -eq 1 ] || die "phase takes one value: 1-6 or done"
-      "$CMUX" workspace "$ref" status set phase "$name" >/dev/null
-      "$CMUX" workspace "$ref" progress set "$value" --label "$name" >/dev/null
       set_state "$key" PHASE "$name"
+      lead_row "$key" "$ref" "$(pill_state "$name")"
+      "$CMUX" workspace "$ref" progress set "$value" --label "$name" >/dev/null
       set_state "$key" PROGRESS "$(awk -v v="$value" 'BEGIN {printf "%d", v * 100 + 0.5}')"
       dash_phase "$key" ;;
     status)
       [ $# -ge 1 ] || { usage; exit 1; }
-      "$CMUX" workspace "$ref" status set phase "$*" >/dev/null
       set_state "$key" PHASE "$*"
+      lead_row "$key" "$ref" "$(pill_state "$*")"
       dash_phase "$key" ;;
     progress)
       [ $# -ge 1 ] || { usage; exit 1; }
@@ -485,10 +525,11 @@ alert() { # key, condition word, detail
   ref=$(workspace_ref "$WT")
   orch=$(orch_ws)
   term=$(orch_term)
-  local level=warning banner=true color="#ff9500"
-  case $word in idle|ratelimit|restarted) level=info; banner=false; color="" ;; esac
+  local level=warning banner=true
+  case $word in idle|ratelimit|restarted) level=info; banner=false ;; esac
   sidebar "$ref" log append --level "$level" --source watchdog -- "lead-$key: $detail"
-  dash_pill "$key" "$word" "$color"
+  lead_row "$key" "$ref" "$(pill_state "$word")"
+  dash_pill "$key" "$word" "$(pill_state "$word")"
   dash_log "$key" "$level" "watchdog: $detail"
   if [ -n "$orch" ]; then
     "$CMUX" notify --workspace "$orch" --title "lead-$key: $word" --body "$detail" --desktop "$banner" >/dev/null 2>&1 || true
@@ -539,15 +580,28 @@ handle_silent() { # key, detail
   alert "$key" restarted "no activity after the nudge; stopped and resumed the same session (restart $((recent + 1)) in the last hour)"
 }
 
+# record_session, and succeeds when the lead's pid changed.
+record_pid_changed() { # key
+  local session
+  session=$(lead_session "$1")
+  if ! grep -q '^SESSION_ID=' "$STATE_DIR/$1.env"; then
+    local sid
+    sid=$(jq -r '.sessionId // empty' <<<"${session:-null}" 2>/dev/null || true)
+    [ -n "$sid" ] && set_state "$1" SESSION_ID "$sid"
+  fi
+  save_pid "$1" "$(jq -r '.pid // empty' <<<"${session:-null}" 2>/dev/null || true)"
+}
+
 watch_once() { # stale minutes
   [ -d "$STATE_DIR" ] || return 0
   prune_requests
-  local f key cond word detail
+  local f key cond word detail ref
   for f in "$STATE_DIR"/*.env; do
     [ -e "$f" ] || continue
     key=$(basename "$f" .env)
     grep -q '^MODE=' "$f" || continue # not launched yet
-    grep -q '^SESSION_ID=' "$f" || record_session "$key"
+    # The pill is tied to the lead's pid: a new process (a crash restart, a resume) gets its pill drawn again.
+    if record_pid_changed "$key"; then redraw_pill "$key"; fi
     cond=$(lead_condition "$key" "$1")
     word=${cond%% *}
     detail=${cond#* }
@@ -565,7 +619,9 @@ watch_once() { # stale minutes
       if [ -f "$STATE_DIR/$key.alert" ]; then
         rm -f "$STATE_DIR/$key.alert"
         load_state "$key"
-        sidebar "$(workspace_ref "$WT")" log append --level success --source watchdog -- "lead-$key: working again"
+        ref=$(workspace_ref "$WT")
+        sidebar "$ref" log append --level success --source watchdog -- "lead-$key: working again"
+        lead_row "$key" "$ref" "$(pill_state "$(sed -n 's/^PHASE=//p' "$f")")"
         dash_phase "$key"
         dash_log "$key" success "watchdog: working again"
       fi
@@ -596,15 +652,19 @@ cmd_watch() {
   while true; do watch_once "$stale"; sleep "$interval"; done
 }
 
-# cmux does not keep sidebar pills across a restart: draw the lead's pill again from the saved state.
+# Draws the lead's pill and its own phase line again from the saved state (after a restart, or for a new lead pid).
 redraw_pill() { # key
-  local word=""
+  local word="" state
   [ -f "$STATE_DIR/$1.alert" ] && word=$(cat "$STATE_DIR/$1.alert")
   case $word in
-    "" | idle | restarted) dash_phase "$1" ;;
-    ratelimit) dash_pill "$1" "$word" ;;
-    *) dash_pill "$1" "$word" "#ff9500" ;;
+    "" | idle | restarted)
+      dash_phase "$1"
+      state=$(pill_state "$(sed -n 's/^PHASE=//p' "$STATE_DIR/$1.env")") ;;
+    *)
+      state=$(pill_state "$word")
+      dash_pill "$1" "$word" "$state" ;;
   esac
+  lead_row "$1" "$(workspace_ref "$ROOT/.claude/worktrees/$1")" "$state"
 }
 
 # Puts a lead workspace back in the leads group if it is outside it.
@@ -663,6 +723,7 @@ restore_one() { # key
     (cd "$WT" && as_lead_terminal "$term" "$(real_claude)" --bg --resume "$sid") >/dev/null
     echo "$key: resumed lead-$key in the background (session $sid)"
   fi
+  record_pid_changed "$key" || true
   if [ $live -eq 1 ]; then
     echo "$key: workspace $ref is running; left alone"
     group_member "$ref"
