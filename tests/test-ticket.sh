@@ -110,6 +110,22 @@ workspace_at workspace:7 "$WT"
 check "sidebar status: sets the lead's phase and the orchestrator's pill" 'grep -q "^set-status --workspace workspace:7 phase tests first$" "$STUB/cmux.log" && grep -q "^set-status lead-T1 T1 · tests first --workspace workspace:1$" "$STUB/cmux.log" && grep -qx "PHASE=tests first" "$R/.claude/tickets/T1.env"'
 (cd "$WT/" && ticket sidebar progress 0.4 implementer)
 check "sidebar progress: sets the bar, the phase and the pill with the percentage" 'grep -q "^set-progress --workspace workspace:7 0.4 --label implementer$" "$STUB/cmux.log" && grep -qx "PROGRESS=40" "$R/.claude/tickets/T1.env" && grep -q "^set-status lead-T1 T1 · implementer · 40% --workspace workspace:1$" "$STUB/cmux.log"'
+for p in "1|1 gap-finder|0.1|10" "2|2 tests|0.25|25" "3|3 implementer|0.4|40" "4|4 page|0.6|60" "5|5 verifier|0.75|75" "6|6 guardian|0.9|90" "done|done|1|100"; do
+  IFS='|' read -r arg name value pct <<<"$p"
+  rm -f "$STUB/cmux.log"
+  (cd "$WT" && ticket sidebar phase "$arg")
+  check "sidebar phase $arg: status, bar, state and pill read \"$name\" at $pct%" 'grep -qx "set-status --workspace workspace:7 phase $name" "$STUB/cmux.log" && grep -qx "set-progress --workspace workspace:7 $value --label $name" "$STUB/cmux.log" && grep -qx "PHASE=$name" "$R/.claude/tickets/T1.env" && grep -qx "PROGRESS=$pct" "$R/.claude/tickets/T1.env" && grep -qx "set-status lead-T1 T1 · $name · $pct% --workspace workspace:1" "$STUB/cmux.log"'
+done
+rm -f "$STUB/cmux.log"
+(cd "$R" && ticket sidebar --ticket T1 phase 2)
+check "sidebar --ticket ... phase: works from the main checkout" 'grep -qx "set-status --workspace workspace:7 phase 2 tests" "$STUB/cmux.log"'
+for bad in 0 7 implementer "3 x"; do
+  rm -f "$STUB/cmux.log"
+  out=$(cd "$WT" && ticket sidebar phase $bad 2>&1); rc=$?
+  check "sidebar phase $bad: refused with the list, nothing set" '[ $rc -ne 0 ] && grep -qE "phase must be one of: 1 \(gap-finder\).*done|phase takes one value" <<<"$out" && ! grep -q "set-" "$STUB/cmux.log" 2>/dev/null && grep -qx "PHASE=2 tests" "$R/.claude/tickets/T1.env"'
+done
+out=$(cd "$WT" && ticket sidebar phase 2>&1); rc=$?
+check "sidebar phase with no value: refused" '[ $rc -ne 0 ] && grep -q "phase must be one of" <<<"$out"'
 rm -f "$STUB/cmux.log"
 (cd "$WT" && ticket sidebar log --level warning "tests are red")
 check "sidebar log: logs in the lead's workspace and mirrors to the orchestrator" 'grep -q "^log --workspace workspace:7 --level warning --source lead-T1 -- tests are red$" "$STUB/cmux.log" && grep -q "^log --workspace workspace:1 --level warning --source lead-T1 -- tests are red$" "$STUB/cmux.log"'
