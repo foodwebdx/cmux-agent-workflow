@@ -2,7 +2,7 @@
 # The ticket command: start, launch, sidebar, status, pending/approve, watch, restore and close, against scratch
 # repos and the cmux/claude/gh stubs from lib.sh.
 . "$(dirname "$0")/lib.sh"
-export TICKET_BASE=main TICKET_NO_WATCH=1 TICKET_ORCHESTRATOR=ws_1 TICKET_ORCHESTRATOR_TERMINAL=term_1
+export TICKET_BASE=main TICKET_NO_WATCH=1 TICKET_ORCHESTRATOR=ws_1 TICKET_ORCHESTRATOR_TERMINAL=term_1 TICKET_VIEW_WAIT=0
 
 ## start
 R=$(new_repo start)
@@ -80,6 +80,7 @@ sid=$(sed -n 's/^SESSION_ID=//p' "$R/.claude/tickets/T1.env")
 check "launch (bg): starts claude --bg named lead-<KEY>, opus/high, without EnterWorktree" 'grep -q -- "^--bg -n lead-T1 --model opus --effort high --disallowedTools EnterWorktree -- Read .*lead-T1.md in full, then start.$" "$STUB/claude.log"'
 check "launch (bg): saves MODE and the session id claude agents reports" 'grep -qx "MODE=bg" "$R/.claude/tickets/T1.env" && [ -n "$sid" ] && [ "$sid" = "$(jq -r ".[0].sessionId" "$STUB/agents.json")" ]'
 check "launch (bg): opens a workspace first (cmux does not focus it) whose own command is ticket attach" 'grep -qx "workspace create --name T1 Demo ticket --cwd $WT --json --shell $PLUGIN/bin/ticket attach T1" "$STUB/cmux.log" && ! grep -q " send --text " "$STUB/cmux.log"'
+check "launch (bg): says when the workspace does not show the lead yet" 'grep -q "T1: warning: workspace ws_101 does not show lead-T1 yet" <<<"$out"'
 check "launch (bg): the lead runs with the cmux identity of its own workspace's terminal (cmux #31224)" 'grep -qx "CMUX_TUI_TERMINAL_ID=term_101" "$STUB/bg-env"'
 check "launch (bg): the workspace gets the brief's summary and goes into the Leads group" 'grep -qx "workspace ws_101 update --description lead-T1: test ticket" "$STUB/cmux.log" && grep -qx "workspace group grp_1 add --workspace ws_101" "$STUB/cmux.log"'
 check "launch (bg): the orchestrator's row gets the lead's pill and a log line" 'grep -qx "status set lead-T1 T1 · starting --target ws_1 --state busy --pid 999" "$STUB/cmux.log" && grep -qx "workspace ws_1 log append --level info --source lead-T1 -- lead-T1 launched (bg): Demo ticket" "$STUB/cmux.log"'
@@ -190,6 +191,24 @@ printf 'MODE=bg\nSESSION_ID=s1\n' >>"$R/.claude/tickets/T1.env"
 agent lead-T1 s1 123 busy
 out=$(cd "$R" && ticket status)
 check "status: counts commits ahead, dirty, the lead's condition and its workspace" 'grep -Eq "^T1 +feat/T1-demo +ahead=1 +dirty +lead=ok +workspace=ws_7$" <<<"$out"'
+echo '[{"id":"term_7"}]' >"$STUB/terminals.ws_7"
+root=$(fake_terminal term_7 "claude --model opus")
+out=$(cd "$R" && ticket status)
+check "status: a workspace running another Claude session is flagged" 'grep -Eq "workspace=ws_7 \(stray session in workspace\)$" <<<"$out"'
+end_terminal "$root"
+root=$(fake_terminal term_7 "/opt/claude --mcp-config x --settings y attach lead-T1")
+out=$(cd "$R" && ticket status)
+check "status: cmux's wrapper form (options, then attach) is a stray session, not the lead" 'grep -Eq "workspace=ws_7 \(stray session in workspace\)$" <<<"$out"'
+end_terminal "$root"
+root=$(fake_terminal term_7 "claude attach lead-T1")
+out=$(cd "$R" && ticket status)
+check "status: a workspace attached to the lead is not flagged" 'grep -Eq "workspace=ws_7$" <<<"$out"'
+end_terminal "$root"
+root=$(fake_terminal term_7 "claude attach s1")
+out=$(cd "$R" && ticket status)
+check "status: cmux re-attaching by session id counts as the lead too" 'grep -Eq "workspace=ws_7$" <<<"$out"'
+end_terminal "$root"
+rm -f "$STUB/terminals.ws_7" "$STUB/process.term_7"
 rm -rf "$WT"
 out=$(cd "$R" && ticket status)
 check "status: a missing worktree" 'grep -Eq "ahead=- +no worktree" <<<"$out"'
@@ -338,6 +357,14 @@ claude_in ws_7
 out=$(restore T1)
 check "restore: a running lead in a live workspace is left alone" 'grep -q "T1: workspace ws_7 is running; left alone" <<<"$out" && ! grep -q -- "--resume" "$STUB/claude.log" && ! grep -q "workspace create" "$STUB/cmux.log"'
 check "restore: that workspace is put back in the Leads group and its pill redrawn" 'grep -qx "workspace group grp_1 add --workspace ws_7" "$STUB/cmux.log" && grep -qx "status set lead-T1 T1 · starting --target ws_1 --state busy --pid 123" "$STUB/cmux.log"'
+rm -f "$STUB/cmux.log"
+echo '[{"id":"term_7"}]' >"$STUB/terminals.ws_7"
+root=$(fake_terminal term_7 "claude --model opus")
+out=$(restore T1)
+check "restore: a live workspace running a stray Claude session is reported, not closed" 'grep -q "T1: warning: workspace ws_7 runs a Claude session that is not lead-T1; close it" <<<"$out" && grep -q "a Claude session in this workspace is not lead-T1" "$STUB/cmux.log" && ! grep -q "ws_7 close" "$STUB/cmux.log"'
+end_terminal "$root"
+rm -f "$STUB/terminals.ws_7" "$STUB/process.term_7"
+claude_in ws_7
 reset_stubs
 agent lead-T1 s1 123 busy
 workspace_at ws_7 "$WT" grp_1
