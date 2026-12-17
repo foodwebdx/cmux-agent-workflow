@@ -115,7 +115,8 @@ record_session() { # key
   session=$(lead_session "$1")
   sid=$(jq -r '.sessionId // empty' <<<"${session:-null}" 2>/dev/null || true)
   [ -n "$sid" ] && set_state "$1" SESSION_ID "$sid"
-  save_pid "$1" "$(jq -r '.pid // empty' <<<"${session:-null}" 2>/dev/null || true)"
+  # save_pid fails when nothing changed (no pid yet right after the launch): that is not an error here.
+  save_pid "$1" "$(jq -r '.pid // empty' <<<"${session:-null}" 2>/dev/null || true)" || true
   return 0
 }
 

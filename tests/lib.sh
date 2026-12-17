@@ -86,6 +86,7 @@ if [ "${1:-}" = --bg ]; then
     sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
     jq -n --arg n "$name" --arg s "$sid" \
       '[{name: $n, sessionId: $s, id: $s[0:8], pid: 999, status: "busy", state: "running", kind: "background", startedAt: 1}]' >"$agents"
+    [ -f "$STUB/bg-nopid" ] && jq 'map(.pid = null)' "$agents" >"$agents.tmp" && mv "$agents.tmp" "$agents" # not listed yet
   fi
   echo "started"
 fi
@@ -110,7 +111,7 @@ fi
 
 reset_stubs() {
   rm -f "$STUB"/*.log "$STUB"/*.json "$STUB"/terminals.* "$STUB"/process.* "$STUB/bg-fail" "$STUB/bg-env" "$STUB/gh-merged" \
-    "$STUB/version" "$STUB/caller-ws" "$STUB/ws.counter"
+    "$STUB/version" "$STUB/caller-ws" "$STUB/ws.counter" "$STUB/bg-nopid"
 }
 
 # A scratch repo with an empty first commit on main and the ticket folders ignored. Prints its path.

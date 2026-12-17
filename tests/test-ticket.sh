@@ -86,6 +86,11 @@ check "launch (bg): the orchestrator's row gets the lead's pill and a log line" 
 check "launch (bg): the lead's own sidebar starts at phase starting" 'grep -qx "status set phase starting --target ws_101 --state busy --pid 999" "$STUB/cmux.log" && grep -qx "workspace ws_101 progress set 0 --label brief" "$STUB/cmux.log"'
 check "launch (bg): tells the orchestrator how to message the lead" 'grep -q "Launched lead-T1 (bg) in workspace ws_101. Message it with SendMessage to lead-T1." <<<"$out"'
 
+R5=$(new_repo launchnopid)
+(cd "$R5" && ticket start T1 demo "Demo" >/dev/null); fill_brief "$R5" T1
+reset_stubs; touch "$STUB/bg-nopid"
+out=$(cd "$R5" && ticket launch T1 2>&1); rc=$?
+check "launch (bg): completes when claude agents does not show the new lead's pid yet" '[ $rc -eq 0 ] && grep -q "Launched lead-T1 (bg)" <<<"$out" && grep -q "^SESSION_ID=" "$R5/.claude/tickets/T1.env" && ! grep -q "^LEAD_PID=" "$R5/.claude/tickets/T1.env" && grep -qx "status set lead-T1 T1 · starting --target ws_1 --state busy --keep" "$STUB/cmux.log"'
 fill_brief "$R" T2
 reset_stubs
 out=$(cd "$R" && TICKET_MODEL=sonnet TICKET_EFFORT=low ticket launch T2 --interactive 2>&1)
