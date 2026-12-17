@@ -476,7 +476,7 @@ check "close: an unknown ticket" 'grep -q "no ticket T1" <<<"$out"'
 R=$(new_repo attach)
 (cd "$R" && ticket start T1 demo "Demo" >/dev/null)
 mkdir -p "$T/shims" "$T/wrap" "$T/real"
-printf '#!/bin/sh\n# cmux-tui-claude-shim\necho "shim $*" >>"$STUB/shim.log"\n' >"$T/shims/claude"
+printf '#!/bin/sh\necho "shim $*" >>"$STUB/shim.log"\n' >"$T/shims/claude" # caught by its folder alone
 printf '#!/bin/sh\nexec cmux agent claude-wrapper "$@"\n' >"$T/wrap/claude"
 printf '#!/bin/sh\necho "real $*" >>"$STUB/real.log"\n[ "$1" = agents ] && cat "$STUB/agents.json"\nexit 0\n' >"$T/real/claude"
 chmod +x "$T/shims/claude" "$T/wrap/claude" "$T/real/claude"
