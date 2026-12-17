@@ -54,17 +54,19 @@ Then the orchestrator adds to the registry every decision already taken, with wh
 ticket launch <ticket>
 ```
 
-`ticket launch` refuses while the brief still has lines copied unchanged from the template, and it refuses to start a second lead for the same ticket. By default it opens a cmux workspace for the lead, starts the lead as a Claude Code background session, and attaches the workspace's terminal to it:
+`ticket launch` refuses while the brief still has lines copied unchanged from the template, and it refuses to start a second lead for the same ticket. By default it opens a cmux workspace for the lead, starts the lead as a Claude Code background session, and shows it in the workspace's terminal:
 
 ```bash
-cmux workspace create --name "<ticket> <short title>" --cwd <repo>/.claude/worktrees/<ticket> --json
+cmux workspace create --name "<ticket> <short title>" --cwd <repo>/.claude/worktrees/<ticket> --json \
+  --shell "ticket attach <ticket>"
 cmux workspace <ws id> update --description "<the brief's Summary line>"
 cmux workspace group <Leads group id> add --workspace <ws id>
 cd <repo>/.claude/worktrees/<ticket>
 CMUX_TUI_TERMINAL_ID=<its terminal id> claude --bg -n lead-<ticket> --model opus --effort high \
   --disallowedTools EnterWorktree -- "Read <repo>/docs/briefs/lead-<ticket>.md in full, then start."
-cmux terminal <its terminal id> send --text "claude attach lead-<ticket>" --wait none
 ```
+
+The terminal's own command is `ticket attach <ticket>`: it waits until `lead-<ticket>` runs, then becomes the real `claude attach lead-<ticket>`. It does not type `claude attach` into a shell because in a cmux 2 terminal `claude` is cmux's wrapper, which opens a new session instead of attaching ([known-issues.md](known-issues.md), issue 3). After opening, `ticket launch` checks what the workspace shows, and warns when it runs some other Claude session.
 
 The workspace comes first so the lead can start with that workspace's terminal as its cmux identity, and without the orchestrator's. A cmux command the lead runs without a target then lands in its own workspace, not in mine or in whatever I am looking at ([known-issues.md](known-issues.md), bug 2).
 

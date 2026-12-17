@@ -1,6 +1,6 @@
 # Known issues with cmux and Claude Code background sessions
 
-Two cmux bugs shaped how recovery works in this setup. This page explains what happened, why, what the plugin does about it, and what is still manual. The plugin needs cmux 2.0 or later; the 0.x notes stay below because plugin 0.4.x still runs there. Versions tested: cmux 2.0.0, Claude Code 2.1.349, macOS (and cmux 0.65.2 with Claude Code 2.1.346 for the 0.x notes).
+Three cmux behaviours shaped how recovery and the lead views work in this setup. This page explains what happened, why, what the plugin does about it, and what is still manual. The plugin needs cmux 2.0 or later; the 0.x notes stay below because plugin 0.4.x still runs there. Versions tested: cmux 2.0.0, Claude Code 2.1.349, macOS (and cmux 0.65.2 with Claude Code 2.1.346 for the 0.x notes).
 
 ## 1. Claude tabs came back as plain shells after quitting cmux (fixed in 2.0.0)
 
@@ -28,6 +28,17 @@ Two cmux bugs shaped how recovery works in this setup. This page explains what h
 - Messages to a lead go through Claude Code's `SendMessage`, which reaches background sessions. The watchdog asks the orchestrator to nudge a silent lead.
 
 **Still open.** Upstream the issue stays open. A lead started by hand with `claude --bg` from another terminal still carries that terminal's id.
+
+## 3. `claude attach` in a cmux 2 terminal opens a new session
+
+**What happens.** A cmux 2 terminal puts cmux's own `claude` first on PATH (`$CMUX_TUI_AGENT_SHIMS/claude`), a small script that runs `cmux agent claude-wrapper` so the session gets cmux's hooks. The wrapper starts Claude Code with its own options first, `claude --mcp-config ... --settings ... attach lead-<KEY>`, and with options before it `attach` is no longer the subcommand: Claude Code opens a new, empty interactive session. Seen with plugin 0.5.1 on 2026-12-17: two leads ran in the background, but their workspaces showed these empty sessions, so they looked as if they had not started, and typing into one would have started a second lead.
+
+**What the plugin does.**
+
+- A lead's workspace runs `ticket attach <KEY>` as its terminal's own command. It finds the real `claude` binary (it skips `$CMUX_TUI_AGENT_SHIMS` and any script that hands over to cmux, then falls back to `~/.local/bin/claude`), waits for the lead to run, and becomes `claude attach lead-<KEY>`. `ticket` uses the same binary for its other `claude` calls.
+- `ticket launch` and `ticket restore` check the workspace after opening it, and `ticket status` marks a workspace whose terminal runs some other Claude session as "stray session in workspace". The plugin does not close that session: it can hold something. Close its terminal with `cmux terminal <id> close` (closing the tab alone leaves the session running for a while).
+
+**By hand.** To look at a lead from any cmux terminal, run `ticket attach <KEY>`, or the binary's full path, `~/.local/bin/claude attach lead-<KEY>`.
 
 ## Recovery, case by case
 

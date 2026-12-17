@@ -86,6 +86,7 @@ if [ "${1:-}" = --bg ]; then
     sid=$(uuidgen | tr '[:upper:]' '[:lower:]')
     jq -n --arg n "$name" --arg s "$sid" \
       '[{name: $n, sessionId: $s, id: $s[0:8], pid: 999, status: "busy", state: "running", kind: "background", startedAt: 1}]' >"$agents"
+    [ -f "$STUB/bg-nopid" ] && jq 'map(.pid = null)' "$agents" >"$agents.tmp" && mv "$agents.tmp" "$agents" # not listed yet
   fi
   echo "started"
 fi
@@ -110,7 +111,7 @@ fi
 
 reset_stubs() {
   rm -f "$STUB"/*.log "$STUB"/*.json "$STUB"/terminals.* "$STUB"/process.* "$STUB/bg-fail" "$STUB/bg-env" "$STUB/gh-merged" \
-    "$STUB/version" "$STUB/caller-ws" "$STUB/ws.counter"
+    "$STUB/version" "$STUB/caller-ws" "$STUB/ws.counter" "$STUB/bg-nopid"
 }
 
 # A scratch repo with an empty first commit on main and the ticket folders ignored. Prints its path.
@@ -146,6 +147,17 @@ agent() { # name, session id, pid ("" for none), status, [state], [waitingFor], 
     '[{name: $n, sessionId: $s, id: $s[0:8], pid: (if $p == "" then null else ($p | tonumber) end), status: $st,
        state: $state, waitingFor: (if $w == "" then null else $w end), kind: $k, startedAt: 1}]' >"$STUB/agents.json"
 }
+
+# A real process tree for view checks: a shell whose child runs with the given command line (exec -a), like a cmux
+# terminal running Claude. Prints the shell's pid; the terminal's process record points at it.
+fake_terminal() { # terminal id, child command line
+  bash -c '(exec -a "$0" sleep 60) & wait' "$2" >/dev/null 2>&1 &
+  local root=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do ps -A -o command= | grep -q "^$2" && break; sleep 0.1; done
+  echo "{\"pid\": $root, \"executable\": \"/bin/sh\", \"foreground_executable\": \"/opt/claude/versions/x\"}" >"$STUB/process.$1"
+  echo "$root"
+}
+end_terminal() { pkill -P "$1" 2>/dev/null; kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; return 0; } # root pid
 
 # Removes a line NAME=... from a ticket's state file (portable: no sed -i).
 drop_state() { # file, name
