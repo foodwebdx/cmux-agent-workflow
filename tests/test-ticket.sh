@@ -79,7 +79,7 @@ out=$(cd "$R" && ticket launch T1 2>&1)
 sid=$(sed -n 's/^SESSION_ID=//p' "$R/.claude/tickets/T1.env")
 check "launch (bg): starts claude --bg named lead-<KEY>, opus/high, without EnterWorktree" 'grep -q -- "^--bg -n lead-T1 --model opus --effort high --disallowedTools EnterWorktree -- Read .*lead-T1.md in full, then start.$" "$STUB/claude.log"'
 check "launch (bg): saves MODE and the session id claude agents reports" 'grep -qx "MODE=bg" "$R/.claude/tickets/T1.env" && [ -n "$sid" ] && [ "$sid" = "$(jq -r ".[0].sessionId" "$STUB/agents.json")" ]'
-check "launch (bg): opens a workspace first (cmux does not focus it), then its terminal attaches to the lead" 'grep -qx "workspace create --name T1 Demo ticket --cwd $WT --json" "$STUB/cmux.log" && grep -qx "terminal term_101 send --text claude attach lead-T1 --wait none" "$STUB/cmux.log"'
+check "launch (bg): opens a workspace first (cmux does not focus it) whose own command is ticket attach" 'grep -qx "workspace create --name T1 Demo ticket --cwd $WT --json --shell $PLUGIN/bin/ticket attach T1" "$STUB/cmux.log" && ! grep -q " send --text " "$STUB/cmux.log"'
 check "launch (bg): the lead runs with the cmux identity of its own workspace's terminal (cmux #31224)" 'grep -qx "CMUX_TUI_TERMINAL_ID=term_101" "$STUB/bg-env"'
 check "launch (bg): the workspace gets the brief's summary and goes into the Leads group" 'grep -qx "workspace ws_101 update --description lead-T1: test ticket" "$STUB/cmux.log" && grep -qx "workspace group grp_1 add --workspace ws_101" "$STUB/cmux.log"'
 check "launch (bg): the orchestrator's row gets the lead's pill and a log line" 'grep -qx "status set lead-T1 T1 · starting --target ws_1 --state busy --pid 999" "$STUB/cmux.log" && grep -qx "workspace ws_1 log append --level info --source lead-T1 -- lead-T1 launched (bg): Demo ticket" "$STUB/cmux.log"'
@@ -328,7 +328,7 @@ printf 'MODE=bg\nSESSION_ID=s1\n' >>"$TS/T1.env"
 agent lead-T1 s1 "" idle
 out=$(restore T1)
 check "restore (bg): a stopped lead is resumed from its session id, with no other flags" 'grep -q "^--bg --resume s1$" "$STUB/claude.log" && grep -q "T1: resumed lead-T1 in the background (session s1)" <<<"$out"'
-check "restore (bg): its missing workspace is reopened with claude attach" 'grep -qx "workspace create --name T1 Demo --cwd $WT --json" "$STUB/cmux.log" && grep -q "^terminal term_[0-9]* send --text claude attach lead-T1 --wait none$" "$STUB/cmux.log" && grep -q "T1: reopened workspace ws_" <<<"$out"'
+check "restore (bg): its missing workspace is reopened running ticket attach" 'grep -qx "workspace create --name T1 Demo --cwd $WT --json --shell $PLUGIN/bin/ticket attach T1" "$STUB/cmux.log" && ! grep -q " send --text " "$STUB/cmux.log" && grep -q "T1: reopened workspace ws_" <<<"$out"'
 check "restore (bg): the resumed lead's pid is saved and its pill is tied to it" 'grep -qx "LEAD_PID=999" "$TS/T1.env" && grep -qx "status set lead-T1 T1 · starting --target ws_1 --state busy --pid 999" "$STUB/cmux.log"'
 check "restore (bg): the resumed lead runs with the cmux identity of its reopened terminal" 'grep -q "^CMUX_TUI_TERMINAL_ID=term_[0-9]*$" "$STUB/bg-env"'
 reset_stubs
@@ -444,6 +444,22 @@ check "close (squash-merged PR): deletes the branch because its PR was merged" '
 check "close: an interactive session is not stopped" '! grep -q "^stop " "$STUB/claude.log"'
 out=$(cd "$R" && ticket close T1 2>&1)
 check "close: an unknown ticket" 'grep -q "no ticket T1" <<<"$out"'
+
+## attach: the real claude, never cmux's wrapper
+R=$(new_repo attach)
+(cd "$R" && ticket start T1 demo "Demo" >/dev/null)
+mkdir -p "$T/shims" "$T/wrap" "$T/real"
+printf '#!/bin/sh\n# cmux-tui-claude-shim\necho "shim $*" >>"$STUB/shim.log"\n' >"$T/shims/claude"
+printf '#!/bin/sh\nexec cmux agent claude-wrapper "$@"\n' >"$T/wrap/claude"
+printf '#!/bin/sh\necho "real $*" >>"$STUB/real.log"\n[ "$1" = agents ] && cat "$STUB/agents.json"\nexit 0\n' >"$T/real/claude"
+chmod +x "$T/shims/claude" "$T/wrap/claude" "$T/real/claude"
+reset_stubs; rm -f "$STUB/shim.log" "$STUB/real.log"
+agent lead-T1 s1 123 busy
+out=$(cd "$R" && env -u CLAUDE_BIN PATH="$T/shims:$T/wrap:$T/real:$PATH" CMUX_TUI_AGENT_SHIMS="$T/shims" ticket attach T1 2>&1)
+check "attach: skips cmux's shim and any claude-wrapper script, and attaches with the real claude" 'grep -qx "real attach lead-T1" "$STUB/real.log" && [ ! -e "$STUB/shim.log" ]'
+agent lead-T1 s1 "" idle
+out=$(cd "$R" && TICKET_ATTACH_WAIT=1 ticket attach T1 2>&1); rc=$?
+check "attach: a lead that is not running is reported, not waited on forever" '[ $rc -ne 0 ] && grep -q "lead-T1 is not running; nothing to attach to" <<<"$out"'
 
 ## usage
 out=$(ticket help 2>&1)

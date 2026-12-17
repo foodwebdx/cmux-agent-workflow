@@ -9,6 +9,8 @@ Usage:
   ticket start   <KEY> <slug> "<title>"   Worktree + branch from the base, registry, brief skeleton, rules files
   ticket launch  <KEY> [--interactive]    Start lead-<KEY> and open it in its own cmux workspace (refuses while the
                                           brief is unfilled). Default: a `claude --bg` session shown with `claude attach`
+  ticket attach  <KEY>                    Show the lead in this terminal: waits for lead-<KEY>, then runs the real
+                                          `claude attach` (never cmux's claude wrapper, which opens a new session)
   ticket status                           One line per open ticket: branch, commits ahead, dirty, lead state, workspace
   ticket sidebar phase <1-6|done>         Sidebar of the ticket you are in (found from the current directory): the
                                           standard phase (1 gap-finder, 2 tests, 3 implementer, 4 page, 5 verifier,
@@ -229,11 +231,16 @@ leads_group() {
   echo "$group"
 }
 
-# Opens a workspace in the leads group (cmux does not focus it) with a sidebar description, and types a command into
-# its terminal when one is given; the shell stays when the command ends. Prints "<ws id> <terminal id>".
-new_workspace() { # name, folder, description, [command]
+# Opens a workspace in the leads group (cmux does not focus it) with a sidebar description. A command is typed into its
+# terminal, so the shell stays when the command ends; with "own" the terminal runs it as its own command instead, and
+# closes when it ends. Prints "<ws id> <terminal id>".
+new_workspace() { # name, folder, description, [command, [own]]
   local out ws term group
-  out=$("$CMUX" workspace create --name "$1" --cwd "$2" --json 2>/dev/null || true)
+  if [ "${5:-}" = own ]; then
+    out=$("$CMUX" workspace create --name "$1" --cwd "$2" --json --shell "$4" 2>/dev/null || true)
+  else
+    out=$("$CMUX" workspace create --name "$1" --cwd "$2" --json 2>/dev/null || true)
+  fi
   [ -n "$out" ] || return 0
   ws=$(jq -r '.value.workspace_id // empty' <<<"$out" 2>/dev/null)
   term=$(jq -r '.value.terminal_id // empty' <<<"$out" 2>/dev/null)
@@ -241,7 +248,7 @@ new_workspace() { # name, folder, description, [command]
   "$CMUX" workspace "$ws" update --description "$3" >/dev/null 2>&1 || true
   group=$(leads_group)
   [ -n "$group" ] && { "$CMUX" workspace group "$group" add --workspace "$ws" >/dev/null 2>&1 || true; }
-  [ -n "${4:-}" ] && [ -n "$term" ] && type_into "$term" "$4"
+  [ -n "${4:-}" ] && [ "${5:-}" != own ] && [ -n "$term" ] && type_into "$term" "$4"
   echo "$ws $term"
 }
 type_into() { # terminal id, command
@@ -265,12 +272,18 @@ ensure_watch() {
   return 0
 }
 
-# Opens the ticket's workspace with the sidebar description, and the given command if any. Prints "<ws> <terminal>".
+# Opens the ticket's workspace with the sidebar description. A background lead's workspace runs `ticket attach <KEY>`
+# as its own command (it waits for the lead, then shows it); an interactive lead's gets its claude command typed in.
+# Prints "<ws> <terminal>".
 open_workspace() { # key, [command]
   local summary
   summary=$(sed -n 's/^Summary:[[:space:]]*//p' "$BRIEF" 2>/dev/null | head -n 1)
   [ -n "$summary" ] || summary=$TITLE
-  new_workspace "$1 $TITLE" "$WT" "$summary" "${2:-}"
+  if [ -n "${2:-}" ]; then
+    new_workspace "$1 $TITLE" "$WT" "$summary" "$2"
+  else
+    new_workspace "$1 $TITLE" "$WT" "$summary" "$(printf %q "$SCRIPT_DIR/ticket") attach $(printf %q "$1")" own
+  fi
 }
 
 # Runs a background lead with the cmux identity of its own workspace's terminal instead of the caller's. A lead that
@@ -285,16 +298,36 @@ as_lead_terminal() { # terminal id (may be empty), command...
   env ${args[@]+"${args[@]}"} ${term:+CMUX_TUI_TERMINAL_ID="$term"} "$@"
 }
 
-# The claude binary itself. cmux puts a wrapper first on PATH that adds --session-id, and with any extra flag
+# The claude binary itself, never cmux's wrapper. A cmux 2 terminal puts a shim first on PATH
+# ($CMUX_TUI_AGENT_SHIMS/claude, a script that runs `cmux agent claude-wrapper`), and that wrapper opens a new session
+# instead of passing `attach` through; cmux 0.x had one that added --session-id. Also, with any extra flag,
 # `claude --bg --resume <id>` starts a copy instead of continuing the session.
 real_claude() {
   if [ -n "${CLAUDE_BIN:-}" ]; then echo "$CLAUDE_BIN"; return; fi
   local c
   for c in $(type -ap claude); do
-    case $c in *cmux-cli-shims*) continue ;; esac
+    case $c in *cmux-cli-shims* | "${CMUX_TUI_AGENT_SHIMS:-/nonexistent}"/*) continue ;; esac
+    # A script (not the real binary) that hands over to cmux is a wrapper too.
+    if [ "$(head -c 2 "$c" 2>/dev/null)" = '#!' ] && grep -qs -e cmux-tui-claude-shim -e claude-wrapper "$c"; then continue; fi
     echo "$c"; return
   done
+  [ -x "$HOME/.local/bin/claude" ] && { echo "$HOME/.local/bin/claude"; return; }
   echo claude
+}
+
+# Shows the lead in this terminal: waits for lead-<KEY> to run, then becomes the real `claude attach`.
+cmd_attach() {
+  [ $# -eq 1 ] || { usage; exit 1; }
+  load_state "$1"
+  local c i=0 wait=${TICKET_ATTACH_WAIT:-60}
+  c=$(real_claude)
+  until "$c" agents --json 2>/dev/null |
+    jq -e --arg n "lead-$1" '[.[]? | select(.name == $n and .pid != null)] | length > 0' >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -ge "$wait" ] && die "lead-$1 is not running; nothing to attach to (ticket restore $1 resumes it)"
+    sleep 1
+  done
+  exec "$c" attach "lead-$1"
 }
 
 fetch_base() {
@@ -400,7 +433,6 @@ cmd_launch() {
         *) die "claude --bg failed: $out" ;;
       esac
     fi
-    [ -n "$term" ] && type_into "$term" "claude attach $(printf %q "lead-$1")"
     set_state "$1" MODE bg
     record_session "$1"
   else
@@ -691,7 +723,7 @@ restore_one() { # key
     if [ "$active" -eq 0 ] && [ -z "$sid" ]; then
       echo "$key: lead-$key is not running and no session id was saved; launch it again"; return 0
     fi
-    open="claude attach $(printf %q "lead-$key")"
+    open="attach"
   elif [ "$active" -gt 0 ]; then
     open=""
   else
@@ -715,7 +747,8 @@ restore_one() { # key
     if [ -n "$ref" ]; then
       "$CMUX" workspace "$ref" close >/dev/null && echo "$key: closed $ref (it showed a plain shell)"
     fi
-    read -r ref term <<<"$(open_workspace "$key")"
+    if [ "$open" = attach ]; then read -r ref term <<<"$(open_workspace "$key")"
+    else read -r ref term <<<"$(open_workspace "$key" "$open")"; fi
   else
     term=$(ws_terminal "$ref")
   fi
@@ -731,7 +764,6 @@ restore_one() { # key
     redraw_pill "$key"
     return 0
   fi
-  [ -n "$term" ] && type_into "$term" "$open"
   sidebar "$ref" log append --level warning --source ticket -- "lead-$key restored"
   redraw_pill "$key"
   dash_log "$key" warning "lead-$key restored"
@@ -881,9 +913,11 @@ cmd_close() {
   echo "The registry and the brief stay in docs/. Commit them yourself if you keep them in git."
 }
 
+[ -n "${CLAUDE_BIN:-}" ] || CLAUDE=$(real_claude) # never cmux's claude wrapper
+
 sub=${1:-}
 [ $# -gt 0 ] && shift
-case $sub in launch | sidebar | watch | restore | close) check_cmux ;; esac
+case $sub in launch | sidebar | watch | restore | close | attach) check_cmux ;; esac
 case $sub in
   start) cmd_start "$@" ;;
   launch) cmd_launch "$@" ;;
@@ -891,6 +925,7 @@ case $sub in
   sidebar) cmd_sidebar "$@" ;;
   watch) cmd_watch "$@" ;;
   restore) cmd_restore "$@" ;;
+  attach) cmd_attach "$@" ;;
   pending) cmd_pending "$@" ;;
   approve) cmd_approve "$@" ;;
   close) cmd_close "$@" ;;
