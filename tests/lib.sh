@@ -159,6 +159,16 @@ fake_terminal() { # terminal id, child command line
 }
 end_terminal() { pkill -P "$1" 2>/dev/null; kill "$1" 2>/dev/null; wait "$1" 2>/dev/null; return 0; } # root pid
 
+# A process that looks like a running `ticket watch` (bash <dir>/ticket watch, with a sleep under it). Prints its pid.
+fake_watch() {
+  mkdir -p "$T/fake"
+  printf 'sleep 60\n' >"$T/fake/ticket"
+  bash "$T/fake/ticket" watch >/dev/null 2>&1 &
+  local pid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do ps -p "$pid" -o command= | grep -q 'ticket watch' && break; sleep 0.1; done
+  echo "$pid"
+}
+
 # Removes a line NAME=... from a ticket's state file (portable: no sed -i).
 drop_state() { # file, name
   grep -v "^$2=" "$1" >"$1.tmp"; mv "$1.tmp" "$1"

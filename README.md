@@ -120,9 +120,9 @@ The same items also exist per kind of row (`sidebar.workspaceRow.agent.*`, `term
 
 | Command | What it does |
 |---|---|
-| `ticket status` | One line per open ticket: branch, commits ahead, clean or dirty, lead condition, workspace. A workspace whose terminal runs some other Claude session is marked "stray session in workspace". |
+| `ticket status` | One line per open ticket: branch, commits ahead, clean or dirty, lead condition, workspace. A workspace whose terminal runs some other Claude session is marked "stray session in workspace". A last line shows the watchdog's pid and plugin version, and flags a watchdog still on an older version. |
 | `ticket attach <KEY>` | Shows a lead in the current terminal: waits for `lead-<KEY>`, then runs the real `claude attach`. In a cmux 2 terminal, a plain `claude attach` goes through cmux's wrapper and opens a new, empty session instead. |
-| `ticket watch` | The watchdog, in its own workspace. Every 60 seconds it checks for a lead that waits on a permission, is idle, failed, hit a rate limit, is gone, loops, or has been busy with no activity for 15 minutes. It alerts once per change: at once on the orchestrator's row and as a notification, and as a `cmux agent message` that the orchestrator reads at its next turn. A silent lead first gets a nudge from the orchestrator; if it stays silent, the watchdog stops and resumes it in the same session, at most twice an hour. A loop is only reported. |
+| `ticket watch` | The watchdog, in its own workspace. Every 60 seconds it checks for a lead that waits on a permission, is idle, failed, hit a rate limit, is gone, loops, or has been busy with no activity for 15 minutes. It alerts once per change: at once on the orchestrator's row and as a notification, and as a `cmux agent message` that the orchestrator reads at its next turn. A silent lead first gets a nudge from the orchestrator; if it stays silent, the watchdog stops and resumes it in the same session, at most twice an hour. A loop is only reported. It saves the plugin version it runs: after a plugin update, the next `ticket launch` or `ticket restore` stops a watchdog left on the old version and starts the new one in the same terminal. |
 
 ### Lead questions and permissions
 
