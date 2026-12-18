@@ -424,10 +424,76 @@ claude_in ws_7
 agent lead-T1 s1 123 busy
 out=$(cd "$R" && env -u TICKET_NO_WATCH ticket restore T1 2>&1)
 check "restore: starts ticket watch in its own workspace when it is not running" 'grep -qx "workspace create --name ticket watch --cwd $R --json" "$STUB/cmux.log" && grep -q "^terminal term_[0-9]* send --text .*ticket watch --wait none$" "$STUB/cmux.log" && grep -q "started ticket watch in ws_" <<<"$out" && grep -q "^workspace group grp_1 add --workspace ws_[0-9]*$" "$STUB/cmux.log"'
-echo $$ >"$TS/_watch.pid"
+
+## ensure_watch (run by launch and restore): one watch per repo, on this plugin's version
+VERSION=$(jq -r .version "$PLUGIN/.claude-plugin/plugin.json")
+with_watch() { # version ("" = none saved, as a watch from before 0.5.3), terminal; sets WPID
+  WPID=$(fake_watch)
+  echo "$WPID" >"$TS/_watch.pid"
+  rm -f "$TS/_watch.info"
+  [ -n "$1" ] && printf 'PID=%s\nVERSION=%s\nBIN=/x/ticket\nTERMINAL=%s\n' "$WPID" "$1" "$2" >"$TS/_watch.info"
+  rm -f "$STUB/cmux.log"
+}
+restore_watch() { out=$(cd "$R" && env -u TICKET_NO_WATCH ticket restore T1 2>&1); }
+alive() { kill -0 "$1" 2>/dev/null; }
+
+with_watch "$VERSION" term_9
+restore_watch
+check "watch: one on this version is left alone" 'alive "$WPID" && ! grep -q "ticket watch" "$STUB/cmux.log" && ! grep -q "stopped ticket watch" <<<"$out"'
+out=$(cd "$R" && ticket status)
+check "status: shows the watch's pid and version" 'grep -qx "ticket watch: pid $WPID, version $VERSION" <<<"$out"'
+stop_fake() { kill "$WPID" 2>/dev/null; pkill -P "$WPID" 2>/dev/null; return 0; }
+stop_fake
+
+with_watch 0.0.1 term_9
+out=$(cd "$R" && ticket status)
+check "status: flags a watch on an old version" 'grep -qx "ticket watch: pid $WPID, version 0.0.1 (watch on old version 0.0.1, run ticket restore)" <<<"$out"'
+echo '{"pid": 4242}' >"$STUB/process.term_9"
+kids=$(pgrep -P "$WPID")
+restore_watch
+check "watch: one on another version is stopped, with what ran under it" '! alive "$WPID" && [ -n "$kids" ] && ! alive "$kids" && grep -q "stopped ticket watch $WPID (plugin 0.0.1, this is $VERSION)" <<<"$out"'
+check "watch: and started again from this version in the same terminal" 'grep -q "^terminal term_9 send --text .*/bin/ticket watch --wait none$" "$STUB/cmux.log" && ! grep -q "^workspace create" "$STUB/cmux.log" && grep -q "started ticket watch in term_9" <<<"$out"'
+
+with_watch "" ""
+out=$(cd "$R" && ticket status)
+check "status: a watch that saved no version is flagged as old" 'grep -q "(watch on old version unknown, run ticket restore)" <<<"$out"'
+printf 'PID=1\nVERSION=%s\nBIN=/x/ticket\nTERMINAL=term_9\n' "$VERSION" >"$TS/_watch.info"
+out=$(cd "$R" && ticket status)
+check "status: what an earlier watch saved does not count for the running one" 'grep -q "(watch on old version unknown, run ticket restore)" <<<"$out"'
+jq -n --arg r "$R" '[{id: "ws_8", name: "ticket watch", cwd: $r}, {id: "ws_7", name: "T1 Demo", cwd: ($r + "/.claude/worktrees/T1")}]' >"$STUB/workspaces.json"
+echo '[{"id": "term_8"}]' >"$STUB/terminals.ws_8"
+echo '{"pid": 4243}' >"$STUB/process.term_8"
+restore_watch
+check "watch: one that saved no version (before 0.5.3) is restarted in its ticket watch workspace" '! alive "$WPID" && grep -q "^terminal term_8 send --text .*/bin/ticket watch --wait none$" "$STUB/cmux.log" && ! grep -q "^workspace create" "$STUB/cmux.log"'
+workspace_at ws_7 "$WT"
+
+with_watch 0.0.1 term_9
+rm -f "$STUB/process.term_9"
+restore_watch
+check "watch: when its terminal is gone, the new one gets its own workspace" '! alive "$WPID" && grep -qx "workspace create --name ticket watch --cwd $R --json" "$STUB/cmux.log" && ! grep -q "^terminal term_9 send" "$STUB/cmux.log"'
+
+sleep 60 >/dev/null 2>&1 &
+other=$!
+echo "$other" >"$TS/_watch.pid"
+printf 'PID=%s\nVERSION=0.0.1\nBIN=/x/ticket\nTERMINAL=term_9\n' "$other" >"$TS/_watch.info"
+echo '{"pid": 4242}' >"$STUB/process.term_9"
 rm -f "$STUB/cmux.log"
-(cd "$R" && env -u TICKET_NO_WATCH ticket restore T1 >/dev/null 2>&1)
-check "restore: does not start a second watch while one runs" '! grep -q "name ticket watch" "$STUB/cmux.log"'
+restore_watch
+check "watch: a saved pid that another process reuses is not killed, and a watch is started" 'alive "$other" && grep -qx "workspace create --name ticket watch --cwd $R --json" "$STUB/cmux.log" && ! grep -q "stopped ticket watch" <<<"$out"'
+out=$(cd "$R" && ticket status)
+check "status: and that pid is not taken for a watch" 'grep -qx "ticket watch: not running (ticket restore starts it)" <<<"$out"'
+kill "$other" 2>/dev/null
+
+rm -f "$TS/_watch.pid" "$TS/_watch.info"
+(cd "$R" && CMUX_TUI_TERMINAL_ID=term_77 ticket watch --interval 30 >/dev/null 2>&1) &
+wpid=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$TS/_watch.info" ] && break; sleep 0.1; done
+real=$(cat "$TS/_watch.pid" 2>/dev/null)
+check "watch: saves its pid, version, binary and terminal when it starts" 'grep -qx "PID=$real" "$TS/_watch.info" && grep -qx "VERSION=$VERSION" "$TS/_watch.info" && grep -qx "BIN=$PLUGIN/bin/ticket" "$TS/_watch.info" && grep -qx "TERMINAL=term_77" "$TS/_watch.info"'
+[ -n "$real" ] && { pkill -P "$real" 2>/dev/null; kill "$real" 2>/dev/null; }
+kill "$wpid" 2>/dev/null
+wait "$wpid" 2>/dev/null
+rm -f "$TS/_watch.pid" "$TS/_watch.info"
 
 ## close
 close_repo() { # name: a repo with ticket T1 started and one commit on its branch; sets R, WT, TS
